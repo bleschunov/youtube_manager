@@ -7,7 +7,11 @@ Describes every video of a YouTube channel in a manifest kept in a private git r
 ```sh
 youtube-manager new Первый серф --title "Мой первый серф" --repo path/to/data
 youtube-manager check --repo path/to/data --media-root /Volumes/drive --json
+youtube-manager login --client-secrets client_secret.json --channel UC... --repo path/to/data
+youtube-manager status --repo path/to/data
 ```
+
+`login` opens the browser for Google consent (desktop OAuth client, loopback redirect with PKCE), refuses any channel but the configured one and keeps the refresh token in the system keyring (service `youtube-manager`, entry named by the channel ID). `--channel` records the channel in `channel.json` when none is configured yet. In CI, set `YOUTUBE_MANAGER_CLIENT_ID`, `YOUTUBE_MANAGER_CLIENT_SECRET` and `YOUTUBE_MANAGER_REFRESH_TOKEN` instead; they take precedence over the keyring. Secrets are never printed.
 
 Every command takes `--repo` (default: the current folder) and `--json` (machine-readable output on stdout). Exit codes: 0 success, 1 problems found or request refused, 2 usage error.
 
@@ -16,6 +20,7 @@ Media (finished files, covers, rendered audio) stays outside git (ADR 0004). Man
 ## Data repository layout
 
 ```
+channel.json                       # format_version, channel_id: the only channel the tool works with
 sources.json                       # format_version, sources: [{id, path}], the shared sources list
 videos/<video-id>/manifest.json
 videos/<video-id>/description.md   # may hold {{chapters}}, replaced by the chapter list
@@ -49,5 +54,7 @@ YouTube limits checked: title 100 characters, description 5000 characters after 
 - `sources.py`: the shared sources list; its problems use `sources.json` as the video.
 - `timeline.py`: reads the `.otio` JSON directly (opentimelineio has no Python 3.14 wheels).
 - `transliteration.py`: the fixed table that makes video IDs.
+- `youtube.py`: the YouTube adapter, the only code that talks to YouTube; get a session through `connect`, which verifies the channel first.
+- `oauth.py`, `credentials.py`, `channel_config.py`: login, the keyring or CI credentials, and the configured channel.
 
-Tests run commands through the `cli` fixture in `tests/conftest.py` against a temporary data repository.
+Tests run commands through the `cli` fixture in `tests/conftest.py` against a temporary data repository. YouTube and Google OAuth are replaced at the HTTP boundary by the stateful `FakeYouTube` in `tests/fake_youtube.py` (the `youtube` fixture), handed to `main` as `Services(transport, open_browser)`; the keyring is replaced by an in-memory backend for every test. Grow the fake by adding state and a route in `FakeYouTube._routes`.
