@@ -1,0 +1,73 @@
+"""Manifest store: reads and atomically writes the data repository. Knows nothing about YouTube."""
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from youtube_manager import manifest as manifest_schema
+from youtube_manager.errors import UserError
+
+VIDEOS_DIR = "videos"
+MANIFEST_FILE = "manifest.json"
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """Write text so that readers see either the old file or the complete new one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+        Path(tmp).replace(path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def write_json(path: Path, data: object) -> None:
+    """Write data as stable, human-diffable JSON."""
+    write_atomically(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+class Repository:
+    """A data repository holding one folder per video, named by its video ID."""
+
+    def __init__(self, root: Path) -> None:
+        """Open the data repository at root."""
+        self.root = root
+
+    def video_dir(self, video_id: str) -> Path:
+        """Return the folder of a video."""
+        return self.root / VIDEOS_DIR / video_id
+
+    def video_ids(self) -> list[str]:
+        """Return the IDs of all videos, sorted."""
+        videos = self.root / VIDEOS_DIR
+        if not videos.is_dir():
+            return []
+        return sorted(path.name for path in videos.iterdir() if (path / MANIFEST_FILE).is_file())
+
+    def read_manifest_text(self, video_id: str) -> str:
+        """Return the raw text of a video's manifest."""
+        return (self.video_dir(video_id) / MANIFEST_FILE).read_text(encoding="utf-8")
+
+    def text_file(self, video_id: str, name: str) -> Path:
+        """Return the path of a text file kept in a video's folder."""
+        return self.video_dir(video_id) / name
+
+    def create_video(self, video_id: str, title: str) -> Path:
+        """Create a video folder with its manifest; video IDs are unique and never reused."""
+        if not video_id:
+            msg = "the words give an empty video ID; use Russian or Latin letters or digits"
+            raise UserError(msg)
+        folder = self.video_dir(video_id)
+        if folder.exists():
+            msg = f"video {video_id} already exists; choose other words"
+            raise UserError(msg)
+        manifest = manifest_schema.new_manifest(video_id, title)
+        if isinstance(manifest, list):
+            raise UserError("; ".join(str(problem) for problem in manifest))
+        write_atomically(self.text_file(video_id, manifest.description_file), "")
+        write_json(folder / MANIFEST_FILE, manifest_schema.dump(manifest))
+        return folder

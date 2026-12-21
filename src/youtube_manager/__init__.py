@@ -1,6 +1,5 @@
-"""Manage YouTube videos from a local manifest."""
+"""Describe a YouTube channel in manifests and keep it in step with them."""
 
+from youtube_manager.cli import main
 
-def main() -> None:
-    """Run the command-line entry point."""
-    print("Hello from youtube-manager!")  # noqa: T201
+__all__ = ["main"]

@@ -7,7 +7,9 @@ authors = [
     { name = "bleschunov", email = "bleschunov.dmitry@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "pydantic>=2.14.4",
+]
 
 [project.scripts]
 youtube-manager = "youtube_manager:main"
@@ -80,6 +82,7 @@ line-ending = "lf"
 [tool.mypy]
 python_version = "3.14"
 files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
 strict = true
 warn_unreachable = true
 disallow_any_explicit = true
