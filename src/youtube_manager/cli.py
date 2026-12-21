@@ -11,6 +11,7 @@ import os
 import sys
 import webbrowser
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,13 +22,15 @@ from youtube_manager import (
     credentials,
     importer,
     oauth,
+    planner,
+    states,
     transliteration,
     youtube,
 )
 from youtube_manager.check import check
 from youtube_manager.errors import UserError
 from youtube_manager.media import open_media_store
-from youtube_manager.store import Repository
+from youtube_manager.store import Repository, write_json
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -190,6 +193,25 @@ def _import_write(repo: Repository, session: youtube.YouTube) -> Outcome:
     )
 
 
+def _configure_plan(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--out", type=Path, help="save the plan to this file for apply")
+
+
+def _run_plan(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
+    channel_id = channel_config.require(repo)
+    with services.http() as http:
+        session = youtube.connect(http, credentials.load(channel_id), channel_id)
+        gathered = states.gather(repo, session)
+    plan = planner.plan(channel_id, gathered, datetime.now(UTC))
+    summary = {kind: plan.count(kind) for kind in planner.KINDS}
+    data = plan.model_dump(mode="json")
+    text = planner.describe(plan)
+    if args.out is not None:
+        write_json(args.out, data)
+        text += f"\nsaved the plan to {args.out}"
+    return Outcome({"ok": True, "summary": summary, "plan": data}, text)
+
+
 COMMANDS = [
     Command("new", "create a video from Russian words", _run_new, _configure_new),
     Command("check", "validate every manifest", _run_check, _configure_check),
@@ -200,6 +222,9 @@ COMMANDS = [
         "generate manifests from the channel's uploads",
         _run_import,
         _configure_import,
+    ),
+    Command(
+        "plan", "show what would change on YouTube; changes nothing", _run_plan, _configure_plan
     ),
 ]
 
