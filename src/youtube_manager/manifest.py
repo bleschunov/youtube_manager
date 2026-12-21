@@ -1,9 +1,18 @@
 """The manifest schema: the description of one video, with a format version."""
 
 import json
+from datetime import date
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    Strict,
+    ValidationError,
+)
 
 from youtube_manager.problems import WHOLE_MANIFEST, Problem
 
@@ -21,30 +30,114 @@ def _not_blank(value: str) -> str:
 
 
 NonEmptyStr = Annotated[str, AfterValidator(_not_blank)]
+# Dates and times are ISO strings in JSON, so they are parsed leniently from text.
+IsoDate = Annotated[date, Strict(strict=False)]
+IsoDateTime = Annotated[AwareDatetime, Strict(strict=False)]
+YouTubeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{11}$")]
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+Language = Annotated[str, Field(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")]
+# MM:SS or H:MM:SS, as YouTube shows chapter starts in a description.
+Timestamp = Annotated[str, Field(pattern=r"^(\d+:)?[0-5]?\d:[0-5]\d$")]
 
 
-class Manifest(BaseModel):
-    """One video. Unknown fields are errors, so a typo never passes silently."""
-
+class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class MediaFile(_Strict):
+    """A file on the media drive: path relative to the media root and its checksum."""
+
+    path: NonEmptyStr
+    sha256: Sha256
+
+
+class Chapter(_Strict):
+    """One chapter, rendered into the description as `start title`."""
+
+    start: Timestamp
+    title: NonEmptyStr
+
+
+class Captions(_Strict):
+    """A captions track kept in the video's folder."""
+
+    language: Language
+    file: NonEmptyStr
+
+
+class Upload(_Strict):
+    """The current appearance of the video on YouTube."""
+
+    youtube_id: YouTubeId
+    uploaded_on: IsoDate
+
+
+class PreviousUpload(Upload):
+    """An upload the current one replaced, kept as history."""
+
+    reason: NonEmptyStr
+
+
+class Manifest(_Strict):
+    """One video. Unknown fields are errors, so a typo never passes silently."""
 
     format_version: Literal[1]
     video_id: NonEmptyStr
-    title: NonEmptyStr
+    kind: Literal["long", "short"]
+    old_name: NonEmptyStr | None
+    titles: list[NonEmptyStr]
+    active_title: int
+    covers: list[MediaFile]
+    active_cover: int | None
+    test: bool
     description_file: NonEmptyStr
+    chapters: list[Chapter]
     tags: list[NonEmptyStr]
+    captions: list[Captions]
+    transcript_file: NonEmptyStr | None
+    access: Literal["private", "unlisted", "public"]
+    release_at: IsoDateTime | None
+    category_id: Annotated[str, Field(pattern=r"^\d+$")]
+    default_language: Language | None
+    default_audio_language: Language | None
+    license: Literal["youtube", "creativeCommon"]
+    embeddable: bool
+    made_for_kids: bool
+    upload: Upload | None
+    previous_uploads: list[PreviousUpload]
 
 
-def new_manifest(video_id: str, title: str) -> Manifest | list[Problem]:
+def new_manifest(
+    video_id: str, title: str, kind: Literal["long", "short"]
+) -> Manifest | list[Problem]:
     """Return the manifest of a freshly created video, or the problems with what was given."""
     return validate(
         video_id,
         {
             "format_version": FORMAT_VERSION,
             "video_id": video_id,
-            "title": title,
+            "kind": kind,
+            "old_name": None,
+            "titles": [title],
+            "active_title": 0,
+            "covers": [],
+            "active_cover": None,
+            "test": False,
             "description_file": "description.md",
+            "chapters": [],
             "tags": [],
+            "captions": [],
+            "transcript_file": None,
+            "access": "private",
+            "release_at": None,
+            "category_id": "22",  # People & Blogs, YouTube's default
+            "default_language": None,
+            "default_audio_language": None,
+            "license": "youtube",
+            "embeddable": True,
+            "made_for_kids": False,
+            "upload": None,
+            "previous_uploads": [],
         },
     )
 

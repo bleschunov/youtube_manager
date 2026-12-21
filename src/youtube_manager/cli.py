@@ -43,12 +43,14 @@ class Command:
 def _configure_new(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("words", nargs="+", help="Russian words the video ID is made from")
     parser.add_argument("--title", help="title of the video (default: the words)")
+    parser.add_argument("--short", action="store_true", help="create a Short, not a long video")
 
 
 def _run_new(args: argparse.Namespace, repo: Repository) -> Outcome:
     words: list[str] = args.words
     video_id = transliteration.video_id(words)
-    folder = repo.create_video(video_id, args.title or " ".join(words))
+    title = args.title or " ".join(words)
+    folder = repo.create_video(video_id, title, "short" if args.short else "long")
     return Outcome(
         {"ok": True, "video_id": video_id, "path": str(folder)},
         f"created {video_id} in {folder}",

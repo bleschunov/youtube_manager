@@ -16,7 +16,7 @@ def test_a_new_video_passes_check(cli: Cli) -> None:
 def test_check_reports_an_empty_title_with_video_field_and_problem(cli: Cli) -> None:
     cli("new", "первый", "серф")
     manifest = cli.read_manifest("pervyy-serf")
-    manifest["title"] = "   "
+    manifest["titles"] = ["   "]
     cli.write_manifest("pervyy-serf", manifest)
 
     result = cli("check", "--json")
@@ -24,7 +24,7 @@ def test_check_reports_an_empty_title_with_video_field_and_problem(cli: Cli) -> 
     assert result.exit_code == 1
     assert result.json() == {
         "ok": False,
-        "errors": [{"video": "pervyy-serf", "field": "title", "problem": "must not be empty"}],
+        "errors": [{"video": "pervyy-serf", "field": "titles.0", "problem": "must not be empty"}],
     }
 
 
@@ -71,10 +71,10 @@ def test_check_reports_unknown_fields(cli: Cli) -> None:
 def test_check_reports_missing_fields(cli: Cli) -> None:
     cli("new", "первый", "серф")
     manifest = cli.read_manifest("pervyy-serf")
-    del manifest["title"]
+    del manifest["kind"]
     cli.write_manifest("pervyy-serf", manifest)
 
-    assert _errors(cli) == [{"video": "pervyy-serf", "field": "title", "problem": "is required"}]
+    assert _errors(cli) == [{"video": "pervyy-serf", "field": "kind", "problem": "is required"}]
 
 
 def test_check_reports_an_unsupported_format_version(cli: Cli) -> None:
@@ -110,22 +110,22 @@ def test_check_reports_problems_of_every_video(cli: Cli) -> None:
     for words, video in [(("первый", "серф"), "pervyy-serf"), (("второй", "серф"), "vtoroy-serf")]:
         cli("new", *words)
         manifest = cli.read_manifest(video)
-        manifest["title"] = ""
+        manifest["titles"] = [""]
         cli.write_manifest(video, manifest)
 
     assert _errors(cli) == [
-        {"video": "pervyy-serf", "field": "title", "problem": "must not be empty"},
-        {"video": "vtoroy-serf", "field": "title", "problem": "must not be empty"},
+        {"video": "pervyy-serf", "field": "titles.0", "problem": "must not be empty"},
+        {"video": "vtoroy-serf", "field": "titles.0", "problem": "must not be empty"},
     ]
 
 
 def test_check_prints_one_line_per_problem_for_people(cli: Cli) -> None:
-    _new_video_with(cli, title="")
+    _new_video_with(cli, titles=[""])
 
     result = cli("check")
 
     assert result.exit_code == 1
-    assert result.err == "pervyy-serf: title: must not be empty\n"
+    assert result.err == "pervyy-serf: titles.0: must not be empty\n"
 
 
 def test_check_of_a_valid_repository_says_so_for_people(cli: Cli) -> None:
