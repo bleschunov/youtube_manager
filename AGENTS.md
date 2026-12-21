@@ -1,3 +1,14 @@
+## Commands
+
+Run everything through `make`; `make help` lists all targets.
+
+- `make check`: ruff, mypy and tests with the coverage threshold. Run it before calling work done.
+- `make format`: format and auto-fix.
+- `make test args='-k name --no-cov'`: run selected tests.
+- `make hooks`: install the pre-commit hooks, once per clone.
+
+Add dependencies with `uv add` (`uv add --dev` for tooling), never by editing `uv.lock`.
+
 ## Agent skills
 
 ### Issue tracker
