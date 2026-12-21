@@ -16,7 +16,14 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from youtube_manager import channel_config, credentials, oauth, transliteration, youtube
+from youtube_manager import (
+    channel_config,
+    credentials,
+    importer,
+    oauth,
+    transliteration,
+    youtube,
+)
 from youtube_manager.check import check
 from youtube_manager.errors import UserError
 from youtube_manager.media import open_media_store
@@ -144,11 +151,56 @@ def _run_status(_args: argparse.Namespace, repo: Repository, services: Services)
     )
 
 
+def _configure_import(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help=f"write manifests for the videos listed in {importer.ID_LIST}",
+    )
+
+
+def _run_import(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
+    channel_id = channel_config.require(repo)
+    with services.http() as http:
+        session = youtube.connect(http, credentials.load(channel_id), channel_id)
+        try:
+            return _import_write(repo, session) if args.write else _import_propose(repo, session)
+        except importer.InvalidListError as error:
+            return Outcome(
+                {"ok": False, "errors": [problem.to_json() for problem in error.problems]},
+                "\n".join(str(problem) for problem in error.problems),
+                exit_code=1,
+            )
+
+
+def _import_propose(repo: Repository, session: youtube.YouTube) -> Outcome:
+    proposed = importer.propose(repo, session)
+    return Outcome(
+        {"ok": True, "proposed": proposed, "list": importer.ID_LIST},
+        f"proposed video IDs for {proposed} uploads in {importer.ID_LIST}; "
+        "edit them, then run `youtube-manager import --write`",
+    )
+
+
+def _import_write(repo: Repository, session: youtube.YouTube) -> Outcome:
+    written = importer.write(repo, session)
+    return Outcome(
+        {"ok": True, "imported": written.imported, "kept": written.kept},
+        f"imported {len(written.imported)} videos; kept {len(written.kept)} imported earlier",
+    )
+
+
 COMMANDS = [
     Command("new", "create a video from Russian words", _run_new, _configure_new),
     Command("check", "validate every manifest", _run_check, _configure_check),
     Command("login", "log in to the channel and keep the token", _run_login, _configure_login),
     Command("status", "show the connected channel", _run_status),
+    Command(
+        "import",
+        "generate manifests from the channel's uploads",
+        _run_import,
+        _configure_import,
+    ),
 ]
 
 

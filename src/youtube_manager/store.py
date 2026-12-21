@@ -50,6 +50,16 @@ class Repository:
             return []
         return sorted(path.name for path in videos.iterdir() if (path / MANIFEST_FILE).is_file())
 
+    def has_manifest(self, video_id: str) -> bool:
+        """Return whether the video has a manifest."""
+        return (self.video_dir(video_id) / MANIFEST_FILE).is_file()
+
+    def write_video(self, manifest: manifest_schema.Manifest, description: str) -> None:
+        """Write a video's description and then its manifest, which makes the video exist."""
+        write_atomically(self.text_file(manifest.video_id, manifest.description_file), description)
+        folder = self.video_dir(manifest.video_id)
+        write_json(folder / MANIFEST_FILE, manifest_schema.dump(manifest))
+
     def read_manifest_text(self, video_id: str) -> str:
         """Return the raw text of a video's manifest."""
         return (self.video_dir(video_id) / MANIFEST_FILE).read_text(encoding="utf-8")

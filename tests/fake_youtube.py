@@ -13,6 +13,7 @@ import secrets
 import threading
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -23,6 +24,11 @@ if TYPE_CHECKING:
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105
 API = "https://www.googleapis.com/youtube/v3"
+
+MAX_RESULTS = 50
+FIRST_UPLOAD_DAY = date(2024, 1, 1)
+# Units each faked call costs against the daily quota.
+QUOTA_COST = {"channels": 1, "playlistItems": 1, "videos": 1}
 
 CLIENT_ID = "fake-client-id.apps.googleusercontent.com"
 CLIENT_SECRET = "fake-client-secret"  # noqa: S105
@@ -43,10 +49,40 @@ def oauth_error(error: str, description: str) -> httpx.Response:
 
 @dataclass
 class FakeChannel:
-    """One channel on the fake YouTube."""
+    """One channel on the fake YouTube; `uploads` holds its YouTube IDs, newest first."""
 
     channel_id: str
     title: str
+    uploads: list[str] = field(default_factory=list)
+
+    @property
+    def uploads_playlist(self) -> str:
+        """Return the ID of the playlist YouTube keeps the channel's uploads in."""
+        return "UU" + self.channel_id[2:]
+
+
+@dataclass
+class FakeVideo:
+    """One upload, kept as the parts of the video resource the API returns.
+
+    Tests change a video the way Studio would, by editing `snippet` or `status` directly.
+    """
+
+    youtube_id: str
+    channel_id: str
+    snippet: dict[str, object]
+    status: dict[str, object]
+    content_details: dict[str, object]
+
+    def resource(self, parts: set[str]) -> dict[str, object]:
+        """Return the video resource with only the requested parts, as videos.list does."""
+        available = {
+            "snippet": self.snippet,
+            "status": self.status,
+            "contentDetails": self.content_details,
+        }
+        item: dict[str, object] = {"kind": "youtube#video", "id": self.youtube_id}
+        return item | {part: value for part, value in available.items() if part in parts}
 
 
 @dataclass
@@ -62,13 +98,15 @@ class FakeYouTube:
 
     The person at the browser signs in to `account_channel`; an account whose ID is not among
     `channels` has no channel. Set `quota_exhausted` to answer every API call with the 403 that
-    YouTube sends when the daily quota is spent.
+    YouTube sends when the daily quota is spent, or `quota_remaining` to the units left today.
     """
 
     channels: dict[str, FakeChannel] = field(default_factory=dict)
+    videos: dict[str, FakeVideo] = field(default_factory=dict)
     account_channel: str | None = None
     refuse_consent: bool = False
     quota_exhausted: bool = False
+    quota_remaining: int | None = None
     requests: list[httpx.Request] = field(default_factory=list)
     issued_secrets: list[str] = field(default_factory=list)
     _codes: dict[str, _Grant] = field(default_factory=dict)
@@ -81,6 +119,51 @@ class FakeYouTube:
         self.channels[channel_id] = channel
         self.account_channel = self.account_channel or channel_id
         return channel
+
+    def add_video(
+        self, channel_id: str, youtube_id: str, title: str, duration: str = "PT10M"
+    ) -> FakeVideo:
+        """Upload a public, processed video; it becomes the channel's newest upload."""
+        channel = self.channels[channel_id]
+        published_on = FIRST_UPLOAD_DAY + timedelta(days=len(channel.uploads))
+        published_at = f"{published_on.isoformat()}T10:00:00Z"
+        video = FakeVideo(
+            youtube_id,
+            channel_id,
+            snippet={
+                "publishedAt": published_at,
+                "channelId": channel_id,
+                "title": title,
+                "description": "",
+                "thumbnails": {
+                    "default": {"url": f"https://i.ytimg.com/vi/{youtube_id}/default.jpg"}
+                },
+                "channelTitle": channel.title,
+                "categoryId": "22",
+                "liveBroadcastContent": "none",
+                "localized": {"title": title, "description": ""},
+            },
+            status={
+                "uploadStatus": "processed",
+                "privacyStatus": "public",
+                "license": "youtube",
+                "embeddable": True,
+                "publicStatsViewable": True,
+                "madeForKids": False,
+                "selfDeclaredMadeForKids": False,
+            },
+            content_details={
+                "duration": duration,
+                "dimension": "2d",
+                "definition": "hd",
+                "caption": "false",
+                "licensedContent": False,
+                "projection": "rectangular",
+            },
+        )
+        self.videos[youtube_id] = video
+        channel.uploads.insert(0, youtube_id)
+        return video
 
     def transport(self) -> httpx.MockTransport:
         """Return the transport the CLI sends its requests through."""
@@ -139,6 +222,8 @@ class FakeYouTube:
         return {
             ("POST", TOKEN_URL): self._token,
             ("GET", f"{API}/channels"): self._authorized(self._channels_list),
+            ("GET", f"{API}/playlistItems"): self._authorized(self._playlist_items_list),
+            ("GET", f"{API}/videos"): self._authorized(self._videos_list),
         }
 
     def _token(self, request: httpx.Request) -> httpx.Response:
@@ -188,12 +273,16 @@ class FakeYouTube:
             channel_id = self._access_tokens.get(token) if scheme == "Bearer" else None
             if channel_id is None:
                 return google_error(401, "authError", "Invalid Credentials")
-            if self.quota_exhausted:
+            cost = QUOTA_COST[request.url.path.rsplit("/", 1)[-1]]
+            remaining = self.quota_remaining
+            if self.quota_exhausted or (remaining is not None and remaining < cost):
                 return google_error(
                     403,
                     "quotaExceeded",
                     "The request cannot be completed because you have exceeded your quota.",
                 )
+            if remaining is not None:
+                self.quota_remaining = remaining - cost
             return handler(request, self.channels.get(channel_id))
 
         return handle
@@ -203,13 +292,61 @@ class FakeYouTube:
             return google_error(400, "missingParameter", "only mine=true is faked")
         if channel is None:
             return httpx.Response(200, json={"kind": "youtube#channelListResponse", "items": []})
-        item = {
-            "kind": "youtube#channel",
-            "id": channel.channel_id,
+        parts = _parts(request)
+        available = {
             "snippet": {"title": channel.title},
-            "contentDetails": {"relatedPlaylists": {"uploads": "UU" + channel.channel_id[2:]}},
+            "contentDetails": {"relatedPlaylists": {"uploads": channel.uploads_playlist}},
         }
+        item: dict[str, object] = {"kind": "youtube#channel", "id": channel.channel_id}
+        item |= {part: value for part, value in available.items() if part in parts}
         return httpx.Response(200, json={"kind": "youtube#channelListResponse", "items": [item]})
+
+    def _playlist_items_list(
+        self, request: httpx.Request, channel: FakeChannel | None
+    ) -> httpx.Response:
+        params = request.url.params
+        if channel is None or params.get("playlistId") != channel.uploads_playlist:
+            return google_error(404, "playlistNotFound", "The playlist cannot be found.")
+        size = int(params.get("maxResults", "5"))
+        if not 0 <= size <= MAX_RESULTS:
+            return google_error(400, "invalidParameter", "maxResults is out of range")
+        start = int(params.get("pageToken", "page-0").removeprefix("page-"))
+        page = channel.uploads[start : start + size]
+        body: dict[str, object] = {
+            "kind": "youtube#playlistItemListResponse",
+            "items": [
+                {
+                    "kind": "youtube#playlistItem",
+                    "contentDetails": {"videoId": youtube_id},
+                }
+                for youtube_id in page
+            ],
+            "pageInfo": {"totalResults": len(channel.uploads), "resultsPerPage": size},
+        }
+        if start + size < len(channel.uploads):
+            body["nextPageToken"] = f"page-{start + size}"
+        return httpx.Response(200, json=body)
+
+    def _videos_list(self, request: httpx.Request, channel: FakeChannel | None) -> httpx.Response:
+        ids = [video for video in request.url.params.get("id", "").split(",") if video]
+        if len(ids) > MAX_RESULTS:
+            return google_error(400, "invalidFilters", "at most 50 video IDs at once")
+        parts = _parts(request)
+        visible = [
+            self.videos[youtube_id]
+            for youtube_id in ids
+            if youtube_id in self.videos
+            and (
+                (channel is not None and self.videos[youtube_id].channel_id == channel.channel_id)
+                or self.videos[youtube_id].status["privacyStatus"] == "public"
+            )
+        ]
+        items = [video.resource(parts) for video in visible]
+        return httpx.Response(200, json={"kind": "youtube#videoListResponse", "items": items})
+
+
+def _parts(request: httpx.Request) -> set[str]:
+    return set(request.url.params.get("part", "").split(","))
 
 
 def _visit(url: str) -> None:
