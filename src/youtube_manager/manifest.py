@@ -2,10 +2,20 @@
 
 import json
 import re
+from datetime import date
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    Strict,
+    ValidationError,
+    model_validator,
+)
 
 from youtube_manager.problems import WHOLE_MANIFEST, Problem
 
@@ -23,6 +33,13 @@ def _not_blank(value: str) -> str:
 
 
 NonEmptyStr = Annotated[str, AfterValidator(_not_blank)]
+# Dates and times are ISO strings in JSON, so they are parsed leniently from text.
+IsoDate = Annotated[date, Strict(strict=False)]
+IsoDateTime = Annotated[AwareDatetime, Strict(strict=False)]
+YouTubeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{11}$")]
+Language = Annotated[str, Field(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")]
+# MM:SS or H:MM:SS, as YouTube shows chapter starts in a description.
+Timestamp = Annotated[str, Field(pattern=r"^(\d+:)?[0-5]?\d:[0-5]\d$")]
 
 
 def _inside_media_root(value: str) -> str:
@@ -46,19 +63,19 @@ def _sha256_digest(value: str) -> str:
 Sha256 = Annotated[str, AfterValidator(_sha256_digest)]
 
 
-class FinishedFile(BaseModel):
-    """A media file referred to by its path relative to the media root and its checksum."""
-
+class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class FinishedFile(_Strict):
+    """A media file referred to by its path relative to the media root and its checksum."""
 
     path: MediaPath
     sha256: Sha256
 
 
-class Origin(BaseModel):
+class Origin(_Strict):
     """A source or another video that a video was made from."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     source: NonEmptyStr | None = None
     video: NonEmptyStr | None = None
@@ -71,44 +88,107 @@ class Origin(BaseModel):
         return self
 
 
-class Asset(BaseModel):
+class Asset(_Strict):
     """Anything other than origins that went into a video, such as music, by its media path."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     path: NonEmptyStr
 
 
-class Manifest(BaseModel):
-    """One video. Unknown fields are errors, so a typo never passes silently."""
+class Chapter(_Strict):
+    """One chapter, rendered into the description as `start title`."""
 
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    start: Timestamp
+    title: NonEmptyStr
+
+
+class Captions(_Strict):
+    """A captions track kept in the video's folder."""
+
+    language: Language
+    file: NonEmptyStr
+
+
+class Upload(_Strict):
+    """The current appearance of the video on YouTube."""
+
+    youtube_id: YouTubeId
+    uploaded_on: IsoDate
+
+
+class PreviousUpload(Upload):
+    """An upload the current one replaced, kept as history."""
+
+    reason: NonEmptyStr
+
+
+class Manifest(_Strict):
+    """One video. Unknown fields are errors, so a typo never passes silently."""
 
     format_version: Literal[1]
     video_id: NonEmptyStr
-    title: NonEmptyStr
+    kind: Literal["long", "short"]
+    old_name: NonEmptyStr | None
+    titles: list[NonEmptyStr]
+    active_title: int
+    covers: list[FinishedFile]
+    active_cover: int | None
+    test: bool
     description_file: NonEmptyStr
+    chapters: list[Chapter]
     tags: list[NonEmptyStr]
     origins: list[Origin]
     assets: list[Asset]
     # The OpenTimelineIO file next to the manifest; null marks a video that has none (ADR 0005).
     timeline: NonEmptyStr | None
+    captions: list[Captions]
+    transcript_file: NonEmptyStr | None
+    access: Literal["private", "unlisted", "public"]
+    release_at: IsoDateTime | None
+    category_id: Annotated[str, Field(pattern=r"^\d+$")]
+    default_language: Language | None
+    default_audio_language: Language | None
+    license: Literal["youtube", "creativeCommon"]
+    embeddable: bool
+    made_for_kids: bool
+    upload: Upload | None
+    previous_uploads: list[PreviousUpload]
     finished_file: FinishedFile | None = None
 
 
-def new_manifest(video_id: str, title: str) -> Manifest | list[Problem]:
+def new_manifest(
+    video_id: str, title: str, kind: Literal["long", "short"]
+) -> Manifest | list[Problem]:
     """Return the manifest of a freshly created video, or the problems with what was given."""
     return validate(
         video_id,
         {
             "format_version": FORMAT_VERSION,
             "video_id": video_id,
-            "title": title,
+            "kind": kind,
+            "old_name": None,
+            "titles": [title],
+            "active_title": 0,
+            "covers": [],
+            "active_cover": None,
+            "test": False,
             "description_file": "description.md",
+            "chapters": [],
             "tags": [],
             "origins": [],
             "assets": [],
             "timeline": "timeline.otio",
+            "captions": [],
+            "transcript_file": None,
+            "access": "private",
+            "release_at": None,
+            "category_id": "22",  # People & Blogs, YouTube's default
+            "default_language": None,
+            "default_audio_language": None,
+            "license": "youtube",
+            "embeddable": True,
+            "made_for_kids": False,
+            "upload": None,
+            "previous_uploads": [],
         },
     )
 
