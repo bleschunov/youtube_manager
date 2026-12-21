@@ -7,6 +7,7 @@ request refused, 2 usage error.
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,10 +16,14 @@ from typing import TYPE_CHECKING
 from youtube_manager import transliteration
 from youtube_manager.check import check
 from youtube_manager.errors import UserError
+from youtube_manager.media import open_media_store
 from youtube_manager.store import Repository
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+MEDIA_ROOT_ENV = "YOUTUBE_MANAGER_MEDIA_ROOT"
 
 
 @dataclass(frozen=True)
@@ -55,11 +60,27 @@ def _run_new(args: argparse.Namespace, repo: Repository) -> Outcome:
     )
 
 
-def _run_check(_args: argparse.Namespace, repo: Repository) -> Outcome:
-    problems = check(repo)
-    text = "\n".join(str(problem) for problem in problems) or "all manifests are valid"
+def _configure_check(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--media-root",
+        type=Path,
+        default=os.environ.get(MEDIA_ROOT_ENV),
+        help=f"folder media paths are relative to (default: ${MEDIA_ROOT_ENV})",
+    )
+
+
+def _run_check(args: argparse.Namespace, repo: Repository) -> Outcome:
+    report = check(repo, open_media_store(args.media_root))
+    problems = report.errors
+    lines = [str(problem) for problem in problems] or ["all manifests are valid"]
+    lines += [f"skipped: {problem}" for problem in report.skipped]
+    text = "\n".join(lines)
     return Outcome(
-        {"ok": not problems, "errors": [problem.to_json() for problem in problems]},
+        {
+            "ok": not problems,
+            "errors": [problem.to_json() for problem in problems],
+            "skipped": [problem.to_json() for problem in report.skipped],
+        },
         text,
         exit_code=1 if problems else 0,
     )
@@ -67,7 +88,7 @@ def _run_check(_args: argparse.Namespace, repo: Repository) -> Outcome:
 
 COMMANDS = [
     Command("new", "create a video from Russian words", _run_new, _configure_new),
-    Command("check", "validate every manifest", _run_check),
+    Command("check", "validate every manifest", _run_check, _configure_check),
 ]
 
 
