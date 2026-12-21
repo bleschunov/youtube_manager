@@ -9,6 +9,10 @@ Run everything through `make`; `make help` lists all targets.
 
 Add dependencies with `uv add` (`uv add --dev` for tooling), never by editing `uv.lock`.
 
+## Test-first
+
+Every feature and bug fix goes through the `tdd` skill: a test goes red before any production code is written. Code that no red test asked for does not get merged.
+
 ## Agent skills
 
 ### Issue tracker
