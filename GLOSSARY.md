@@ -70,6 +70,10 @@ _Avoid_: Desired state, config
 What YouTube reports about an upload. For its ID, processing status and release it is the only authority.
 _Avoid_: Actual state, remote
 
+**Last applied state**:
+What the tool last knew YouTube to hold for a video, recorded by import and apply. Comparing intent and observed state with it tells a pending change from drift.
+_Avoid_: Snapshot, cache, lock file
+
 **Drift**:
 A difference between intent and observed state caused by a change made on YouTube rather than in the manifest.
 _Avoid_: Conflict, desync

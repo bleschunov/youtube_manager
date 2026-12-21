@@ -9,11 +9,15 @@ youtube-manager new Первый серф --title "Мой первый серф"
 youtube-manager check --repo path/to/data --media-root /Volumes/drive --json
 youtube-manager login --client-secrets client_secret.json --channel UC... --repo path/to/data
 youtube-manager status --repo path/to/data
+youtube-manager import --repo path/to/data          # propose video IDs in import/video-ids.json
+youtube-manager import --write --repo path/to/data  # write manifests for the listed videos
 ```
 
 `login` opens the browser for Google consent (desktop OAuth client, loopback redirect with PKCE), refuses any channel but the configured one and keeps the refresh token in the system keyring (service `youtube-manager`, entry named by the channel ID). `--channel` records the channel in `channel.json` when none is configured yet. In CI, set `YOUTUBE_MANAGER_CLIENT_ID`, `YOUTUBE_MANAGER_CLIENT_SECRET` and `YOUTUBE_MANAGER_REFRESH_TOKEN` instead; they take precedence over the keyring. Secrets are never printed.
 
 Every command takes `--repo` (default: the current folder) and `--json` (machine-readable output on stdout). Exit codes: 0 success, 1 problems found or request refused, 2 usage error.
+
+`import` only reads from YouTube (playlistItems and videos.list, about one quota unit per 50 videos). Without `--write` it lists every upload, newest first, as `{youtube_id, video_id, kind, title}` in `import/video-ids.json`: the video ID transliterated from the title (suffixed `-2`, `-3` when taken; the older upload gets the plain one) and `short` for uploads up to three minutes. Edit the IDs and kinds there; set `video_id` to null to leave an upload out; the title is only for reading. Rerunning keeps every entry already in the list and adds new uploads. `--write` refuses a list with bad, duplicate or taken IDs, then writes each listed video not imported yet, in batches of 50 so an interrupted run keeps its work; videos imported earlier are kept as they are. Imported videos have `timeline: null`, no covers and no captions yet.
 
 Media (finished files, covers, rendered audio) stays outside git (ADR 0004). Manifests refer to it by a path relative to the media root plus a SHA-256 checksum. `check` takes the root from `--media-root` or `$YOUTUBE_MANAGER_MEDIA_ROOT`; when neither is set or the folder is not there, media checks are listed under `skipped` instead of failing, so an absent drive is never reported as missing files.
 
@@ -21,12 +25,16 @@ Media (finished files, covers, rendered audio) stays outside git (ADR 0004). Man
 
 ```
 channel.json                       # format_version, channel_id: the only channel the tool works with
+import/video-ids.json              # format_version, videos: the video IDs import proposes
 sources.json                       # format_version, sources: [{id, path}], the shared sources list
 videos/<video-id>/manifest.json
 videos/<video-id>/description.md   # may hold {{chapters}}, replaced by the chapter list
 videos/<video-id>/<captions and transcript files named in the manifest>
 videos/<video-id>/timeline.otio    # OpenTimelineIO JSON; "timeline": null marks a video without one
+videos/<video-id>/last_applied.json  # written by import and apply, never by hand
 ```
+
+`last_applied.json` is the last applied state (spec "Three-way comparison"): `format_version`, `youtube_id` and the managed fields in the manifest's terms (`title`, `description` as YouTube holds it with chapters rendered, `tags`, `category_id`, `default_language`, `default_audio_language`, `access`, `release_at`, `license`, `embeddable`, `made_for_kids`). A private video scheduled to go out is `access: public` with `release_at`, as in the manifest. Intent, last applied and observed state all use this shape (`managed.ManagedFields`), so plan compares them field by field.
 
 Manifest fields (all required except `finished_file`; unknown fields are errors):
 
@@ -54,7 +62,10 @@ YouTube limits checked: title 100 characters, description 5000 characters after 
 - `sources.py`: the shared sources list; its problems use `sources.json` as the video.
 - `timeline.py`: reads the `.otio` JSON directly (opentimelineio has no Python 3.14 wheels).
 - `transliteration.py`: the fixed table that makes video IDs.
-- `youtube.py`: the YouTube adapter, the only code that talks to YouTube; get a session through `connect`, which verifies the channel first.
+- `importer.py`: import: `propose` writes the video ID list, `write` creates manifests and last applied state from it.
+- `managed.py`: `ManagedFields`, the one shape of intent, last applied and observed state.
+- `last_applied.py`: the last applied state of each video.
+- `youtube.py`: the YouTube adapter, the only code that talks to YouTube; get a session through `connect`, which verifies the channel first. `upload_ids()` pages through the uploads playlist; `videos(ids)` returns `ObservedVideo`s (fields, duration, upload date) in batches of 50.
 - `oauth.py`, `credentials.py`, `channel_config.py`: login, the keyring or CI credentials, and the configured channel.
 
-Tests run commands through the `cli` fixture in `tests/conftest.py` against a temporary data repository. YouTube and Google OAuth are replaced at the HTTP boundary by the stateful `FakeYouTube` in `tests/fake_youtube.py` (the `youtube` fixture), handed to `main` as `Services(transport, open_browser)`; the keyring is replaced by an in-memory backend for every test. Grow the fake by adding state and a route in `FakeYouTube._routes`.
+Tests run commands through the `cli` fixture in `tests/conftest.py` against a temporary data repository. YouTube and Google OAuth are replaced at the HTTP boundary by the stateful `FakeYouTube` in `tests/fake_youtube.py` (the `youtube` fixture), handed to `main` as `Services(transport, open_browser)`; the keyring is replaced by an in-memory backend for every test. Grow the fake by adding state and a route in `FakeYouTube._routes`. `add_video` uploads a public, processed video kept as API-shaped `snippet`, `status` and `contentDetails` dicts; edit them to play Studio. videos.list returns only the requested parts, playlistItems pages by `maxResults`/`pageToken`, and `quota_remaining` spends units per call (`QUOTA_COST`) until YouTube's 403 `quotaExceeded`. `modifying_requests()` lists anything but reads and token calls.
