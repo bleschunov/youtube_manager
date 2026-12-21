@@ -11,6 +11,7 @@ youtube-manager login --client-secrets client_secret.json --channel UC... --repo
 youtube-manager status --repo path/to/data
 youtube-manager import --repo path/to/data          # propose video IDs in import/video-ids.json
 youtube-manager import --write --repo path/to/data  # write manifests for the listed videos
+youtube-manager import --match --media-root /Volumes/drive --repo path/to/data  # match files on the drive
 ```
 
 `login` opens the browser for Google consent (desktop OAuth client, loopback redirect with PKCE), refuses any channel but the configured one and keeps the refresh token in the system keyring (service `youtube-manager`, entry named by the channel ID). `--channel` records the channel in `channel.json` when none is configured yet. In CI, set `YOUTUBE_MANAGER_CLIENT_ID`, `YOUTUBE_MANAGER_CLIENT_SECRET` and `YOUTUBE_MANAGER_REFRESH_TOKEN` instead; they take precedence over the keyring. Secrets are never printed.
@@ -19,6 +20,8 @@ Every command takes `--repo` (default: the current folder) and `--json` (machine
 
 `import` only reads from YouTube (playlistItems and videos.list, about one quota unit per 50 videos). Without `--write` it lists every upload, newest first, as `{youtube_id, video_id, kind, title}` in `import/video-ids.json`: the video ID transliterated from the title (suffixed `-2`, `-3` when taken; the older upload gets the plain one) and `short` for uploads up to three minutes. Edit the IDs and kinds there; set `video_id` to null to leave an upload out; the title is only for reading. Rerunning keeps every entry already in the list and adds new uploads. `--write` refuses a list with bad, duplicate or taken IDs, then writes each listed video not imported yet, in batches of 50 so an interrupted run keeps its work; videos imported earlier are kept as they are. Imported videos have `timeline: null`, no covers and no captions yet.
 
+`import --match` does not contact YouTube; it needs the media root (`--media-root` or `$YOUTUBE_MANAGER_MEDIA_ROOT`) and refuses when the drive is absent. It matches video files under `finished/` on the drive to videos without a `finished_file`. A file is a confident match when its name holds the upload's YouTube ID (as in `Title [aaaaaaaaaa1].mp4`) or gives the same transliterated words as the active title, and no other file fits that video; confident matches fill in `finished_file` with path and checksum. Every other file that fits videos (several candidates, several files for one video, or a name with more or fewer words than a title) is doubtful and goes into `import/file-matches.json` as `{path, candidates, decision}`. Set `decision` to a video ID to match, or to `false` for no video, and rerun: decided entries are applied and kept as they are; undecided ones are worked out again. Recordings under `sources/` (video and audio files) that `sources.json` does not list yet are added to it, with IDs transliterated from their path below `sources/` (suffixed `-2`, `-3` when taken). Hidden files, such as macOS `._` companions, are ignored.
+
 Media (finished files, covers, rendered audio) stays outside git (ADR 0004). Manifests refer to it by a path relative to the media root plus a SHA-256 checksum. `check` takes the root from `--media-root` or `$YOUTUBE_MANAGER_MEDIA_ROOT`; when neither is set or the folder is not there, media checks are listed under `skipped` instead of failing, so an absent drive is never reported as missing files.
 
 ## Data repository layout
@@ -26,6 +29,7 @@ Media (finished files, covers, rendered audio) stays outside git (ADR 0004). Man
 ```
 channel.json                       # format_version, channel_id: the only channel the tool works with
 import/video-ids.json              # format_version, videos: the video IDs import proposes
+import/file-matches.json           # format_version, files: doubtful finished files and decisions
 sources.json                       # format_version, sources: [{id, path}], the shared sources list
 videos/<video-id>/manifest.json
 videos/<video-id>/description.md   # may hold {{chapters}}, replaced by the chapter list
@@ -63,6 +67,7 @@ YouTube limits checked: title 100 characters, description 5000 characters after 
 - `timeline.py`: reads the `.otio` JSON directly (opentimelineio has no Python 3.14 wheels).
 - `transliteration.py`: the fixed table that makes video IDs.
 - `importer.py`: import: `propose` writes the video ID list, `write` creates manifests and last applied state from it.
+- `matching.py`: import's matching of finished files on the drive to videos, the doubtful-match list and new sources. It reads the drive only through `MediaStore` (`files(folder)`, `checksum(path)`).
 - `managed.py`: `ManagedFields`, the one shape of intent, last applied and observed state.
 - `last_applied.py`: the last applied state of each video.
 - `youtube.py`: the YouTube adapter, the only code that talks to YouTube; get a session through `connect`, which verifies the channel first. `upload_ids()` pages through the uploads playlist; `videos(ids)` returns `ObservedVideo`s (fields, duration, upload date) in batches of 50.

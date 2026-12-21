@@ -20,6 +20,7 @@ from youtube_manager import (
     channel_config,
     credentials,
     importer,
+    matching,
     oauth,
     transliteration,
     youtube,
@@ -31,6 +32,8 @@ from youtube_manager.store import Repository
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from youtube_manager.media import MediaStore
 
 
 MEDIA_ROOT_ENV = "YOUTUBE_MANAGER_MEDIA_ROOT"
@@ -84,13 +87,17 @@ def _run_new(args: argparse.Namespace, repo: Repository, _services: Services) ->
     )
 
 
-def _configure_check(parser: argparse.ArgumentParser) -> None:
+def _add_media_root(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--media-root",
         type=Path,
         default=os.environ.get(MEDIA_ROOT_ENV),
         help=f"folder media paths are relative to (default: ${MEDIA_ROOT_ENV})",
     )
+
+
+def _configure_check(parser: argparse.ArgumentParser) -> None:
+    _add_media_root(parser)
 
 
 def _run_check(args: argparse.Namespace, repo: Repository, _services: Services) -> Outcome:
@@ -157,20 +164,28 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=f"write manifests for the videos listed in {importer.ID_LIST}",
     )
+    parser.add_argument(
+        "--match",
+        action="store_true",
+        help="match finished files on the media drive to videos; YouTube is not contacted",
+    )
+    _add_media_root(parser)
 
 
 def _run_import(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
-    channel_id = channel_config.require(repo)
-    with services.http() as http:
-        session = youtube.connect(http, credentials.load(channel_id), channel_id)
-        try:
+    try:
+        if args.match:
+            return _import_match(repo, open_media_store(args.media_root))
+        channel_id = channel_config.require(repo)
+        with services.http() as http:
+            session = youtube.connect(http, credentials.load(channel_id), channel_id)
             return _import_write(repo, session) if args.write else _import_propose(repo, session)
-        except importer.InvalidListError as error:
-            return Outcome(
-                {"ok": False, "errors": [problem.to_json() for problem in error.problems]},
-                "\n".join(str(problem) for problem in error.problems),
-                exit_code=1,
-            )
+    except importer.InvalidListError as error:
+        return Outcome(
+            {"ok": False, "errors": [problem.to_json() for problem in error.problems]},
+            "\n".join(str(problem) for problem in error.problems),
+            exit_code=1,
+        )
 
 
 def _import_propose(repo: Repository, session: youtube.YouTube) -> Outcome:
@@ -187,6 +202,25 @@ def _import_write(repo: Repository, session: youtube.YouTube) -> Outcome:
     return Outcome(
         {"ok": True, "imported": written.imported, "kept": written.kept},
         f"imported {len(written.imported)} videos; kept {len(written.kept)} imported earlier",
+    )
+
+
+def _import_match(repo: Repository, media: MediaStore) -> Outcome:
+    result = matching.match(repo, media)
+    lines = [f"{match.video_id}: {match.path}" for match in result.matched]
+    lines.append(
+        f"matched {len(result.matched)} finished files; {result.doubtful} doubtful matches "
+        f"wait for a decision in {matching.MATCHES}; {result.sources_added} sources added"
+    )
+    return Outcome(
+        {
+            "ok": True,
+            "matched": [{"video_id": m.video_id, "path": m.path} for m in result.matched],
+            "doubtful": result.doubtful,
+            "list": matching.MATCHES,
+            "sources_added": result.sources_added,
+        },
+        "\n".join(lines),
     )
 
 

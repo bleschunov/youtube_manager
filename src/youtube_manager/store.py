@@ -60,6 +60,11 @@ class Repository:
         folder = self.video_dir(manifest.video_id)
         write_json(folder / MANIFEST_FILE, manifest_schema.dump(manifest))
 
+    def write_manifest(self, manifest: manifest_schema.Manifest) -> None:
+        """Replace a video's manifest."""
+        path = self.video_dir(manifest.video_id) / MANIFEST_FILE
+        write_json(path, manifest_schema.dump(manifest))
+
     def read_manifest_text(self, video_id: str) -> str:
         """Return the raw text of a video's manifest."""
         return (self.video_dir(video_id) / MANIFEST_FILE).read_text(encoding="utf-8")
