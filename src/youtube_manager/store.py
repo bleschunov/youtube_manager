@@ -5,8 +5,9 @@ import os
 import tempfile
 from pathlib import Path
 
-from youtube_manager import manifest as manifest_schema
+from youtube_manager import manifest as manifest_schema, timeline
 from youtube_manager.errors import UserError
+from youtube_manager.sources import SOURCES_FILE
 
 VIDEOS_DIR = "videos"
 MANIFEST_FILE = "manifest.json"
@@ -52,6 +53,11 @@ class Repository:
         """Return the raw text of a video's manifest."""
         return (self.video_dir(video_id) / MANIFEST_FILE).read_text(encoding="utf-8")
 
+    def read_sources_text(self) -> str | None:
+        """Return the raw text of the shared sources list, or None if there is none yet."""
+        path = self.root / SOURCES_FILE
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
     def text_file(self, video_id: str, name: str) -> Path:
         """Return the path of a text file kept in a video's folder."""
         return self.video_dir(video_id) / name
@@ -69,5 +75,7 @@ class Repository:
         if isinstance(manifest, list):
             raise UserError("; ".join(str(problem) for problem in manifest))
         write_atomically(self.text_file(video_id, manifest.description_file), "")
+        if manifest.timeline is not None:
+            write_json(self.text_file(video_id, manifest.timeline), timeline.empty(video_id))
         write_json(folder / MANIFEST_FILE, manifest_schema.dump(manifest))
         return folder
