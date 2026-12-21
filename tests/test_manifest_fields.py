@@ -1,9 +1,21 @@
+import hashlib
 from typing import TYPE_CHECKING
 
+import pytest
+
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from conftest import Cli
 
 VIDEO = "pervyy-serf"
+
+
+@pytest.fixture(autouse=True)
+def _no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
+
+
 COVER = {"path": "covers/pervyy-serf-a.jpg", "sha256": "a" * 64}
 
 
@@ -291,3 +303,28 @@ def test_a_video_waiting_for_a_re_upload_has_only_previous_uploads(cli: Cli) -> 
     _video_with(cli, previous_uploads=[EARLIER])
 
     assert _errors(cli) == []
+
+
+def test_covers_are_verified_on_the_media_drive(cli: Cli, tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    (media / "covers").mkdir(parents=True)
+    (media / "covers" / "b.jpg").write_bytes(b"cover")
+    good = {"path": "covers/b.jpg", "sha256": hashlib.sha256(b"cover").hexdigest()}
+    _video_with(cli, titles=["Один", "Два"], covers=[COVER, good], active_cover=1)
+
+    data = cli("check", "--media-root", str(media), "--json").json()
+
+    assert isinstance(data, dict)
+    assert data["errors"] == [_error("covers.0", "file covers/pervyy-serf-a.jpg does not exist")]
+
+
+def test_covers_are_skipped_without_the_media_drive(cli: Cli, tmp_path: Path) -> None:
+    _video_with(cli, covers=[COVER], active_cover=0)
+
+    data = cli("check", "--media-root", str(tmp_path / "absent"), "--json").json()
+
+    assert isinstance(data, dict)
+    assert data["errors"] == []
+    skipped = data["skipped"]
+    assert isinstance(skipped, list)
+    assert [problem["field"] for problem in skipped] == ["covers.0"]

@@ -1,7 +1,9 @@
 """The manifest schema: the description of one video, with a format version."""
 
 import json
+import re
 from datetime import date
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import (
@@ -34,20 +36,40 @@ NonEmptyStr = Annotated[str, AfterValidator(_not_blank)]
 IsoDate = Annotated[date, Strict(strict=False)]
 IsoDateTime = Annotated[AwareDatetime, Strict(strict=False)]
 YouTubeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{11}$")]
-Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Language = Annotated[str, Field(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")]
 # MM:SS or H:MM:SS, as YouTube shows chapter starts in a description.
 Timestamp = Annotated[str, Field(pattern=r"^(\d+:)?[0-5]?\d:[0-5]\d$")]
+
+
+def _inside_media_root(value: str) -> str:
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts:
+        msg = "must be a path inside the media root"
+        raise ValueError(msg)
+    return value
+
+
+MediaPath = Annotated[NonEmptyStr, AfterValidator(_inside_media_root)]
+
+
+def _sha256_digest(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        msg = "must be 64 lowercase hexadecimal digits"
+        raise ValueError(msg)
+    return value
+
+
+Sha256 = Annotated[str, AfterValidator(_sha256_digest)]
 
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
 
-class MediaFile(_Strict):
-    """A file on the media drive: path relative to the media root and its checksum."""
+class FinishedFile(_Strict):
+    """A media file referred to by its path relative to the media root and its checksum."""
 
-    path: NonEmptyStr
+    path: MediaPath
     sha256: Sha256
 
 
@@ -87,7 +109,7 @@ class Manifest(_Strict):
     old_name: NonEmptyStr | None
     titles: list[NonEmptyStr]
     active_title: int
-    covers: list[MediaFile]
+    covers: list[FinishedFile]
     active_cover: int | None
     test: bool
     description_file: NonEmptyStr
@@ -105,6 +127,7 @@ class Manifest(_Strict):
     made_for_kids: bool
     upload: Upload | None
     previous_uploads: list[PreviousUpload]
+    finished_file: FinishedFile | None = None
 
 
 def new_manifest(
@@ -144,7 +167,7 @@ def new_manifest(
 
 def dump(manifest: Manifest) -> dict[str, object]:
     """Return the manifest as JSON data."""
-    return manifest.model_dump(mode="json")
+    return manifest.model_dump(mode="json", exclude_unset=True)
 
 
 def parse(video: str, text: str) -> Manifest | list[Problem]:

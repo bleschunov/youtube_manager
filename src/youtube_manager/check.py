@@ -1,10 +1,12 @@
 """Validation of every manifest in the data repository, before YouTube is involved."""
 
+from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from youtube_manager import description, manifest as manifest_schema
 from youtube_manager.description import CHAPTERS_PLACEHOLDER
+from youtube_manager.media import MediaFile, MediaStore, Verdict
 from youtube_manager.problems import Problem
 
 if TYPE_CHECKING:
@@ -23,19 +25,48 @@ MAX_DESCRIPTION = 5000
 MAX_TAGS = 500
 
 
-def check(repo: Repository) -> list[Problem]:
-    """Return every problem in the data repository, sorted by video and field."""
-    problems: list[Problem] = []
+@dataclass
+class Report:
+    """What check found: problems, and checks that could not run, such as media off the drive."""
+
+    errors: list[Problem] = field(default_factory=list)
+    skipped: list[Problem] = field(default_factory=list)
+
+
+def check(repo: Repository, media: MediaStore) -> Report:
+    """Check the data repository; problems are sorted by video and field."""
+    report = Report()
     for video in repo.video_ids():
-        problems.extend(_check_video(repo, video))
-    return sorted(problems)
+        _check_video(repo, media, video, report)
+    report.errors.sort()
+    report.skipped.sort()
+    return report
 
 
-def _check_video(repo: Repository, video: str) -> list[Problem]:
+def _check_video(repo: Repository, media: MediaStore, video: str, report: Report) -> None:
     parsed = manifest_schema.parse(video, repo.read_manifest_text(video))
     if isinstance(parsed, list):
-        return parsed
-    return [problem for rule in RULES for problem in rule(repo, video, parsed)]
+        report.errors.extend(parsed)
+        return
+    report.errors.extend(problem for rule in RULES for problem in rule(repo, video, parsed))
+    files = {f"covers.{index}": cover for index, cover in enumerate(parsed.covers)}
+    if parsed.finished_file is not None:
+        files["finished_file"] = parsed.finished_file
+    for name, file in files.items():
+        _check_media(media, MediaFile(file.path, file.sha256), video, name, report)
+
+
+def _check_media(media: MediaStore, file: MediaFile, video: str, name: str, report: Report) -> None:
+    if (reason := media.unavailable()) is not None:
+        report.skipped.append(Problem(video, name, reason))
+        return
+    match media.verify(file):
+        case Verdict.MISSING:
+            report.errors.append(Problem(video, name, f"file {file.path} does not exist"))
+        case Verdict.CHECKSUM_MISMATCH:
+            report.errors.append(Problem(video, name, f"checksum of {file.path} does not match"))
+        case Verdict.OK:
+            pass
 
 
 def _identity(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Problem]:
@@ -65,9 +96,9 @@ def _other_text_files(repo: Repository, video: str, manifest: Manifest) -> Itera
     files = {f"captions.{index}.file": track.file for index, track in enumerate(manifest.captions)}
     if manifest.transcript_file is not None:
         files["transcript_file"] = manifest.transcript_file
-    for field, name in files.items():
-        if not repo.text_file(video, name).is_file():
-            yield Problem(video, field, "file does not exist")
+    for name, file in files.items():
+        if not repo.text_file(video, file).is_file():
+            yield Problem(video, name, "file does not exist")
     seen: set[str] = set()
     for index, track in enumerate(manifest.captions):
         if track.language in seen:
@@ -90,12 +121,12 @@ def _chapters(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Pro
             yield Problem(video, f"chapters.{index}", problem)
 
 
-def _youtube_text(video: str, field: str, text: str, limit: int) -> Iterator[Problem]:
+def _youtube_text(video: str, name: str, text: str, limit: int) -> Iterator[Problem]:
     if len(text) > limit:
         problem = f"YouTube allows at most {limit} characters, this has {len(text)}"
-        yield Problem(video, field, problem)
+        yield Problem(video, name, problem)
     if "<" in text or ">" in text:
-        yield Problem(video, field, "YouTube does not allow < or >")
+        yield Problem(video, name, "YouTube does not allow < or >")
 
 
 def _limits(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Problem]:
@@ -113,9 +144,9 @@ def _limits(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Probl
 def _variants(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Problem]:
     limit = MAX_VARIANTS[manifest.kind]
     what = "a long video has at most 3 variants" if limit > 1 else "a Short has at most 1 variant"
-    for field, variants in (("titles", manifest.titles), ("covers", manifest.covers)):
+    for name, variants in (("titles", manifest.titles), ("covers", manifest.covers)):
         if len(variants) > limit:
-            yield Problem(video, field, what)
+            yield Problem(video, name, what)
 
 
 def _active_variants(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Problem]:

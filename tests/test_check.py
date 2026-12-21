@@ -10,7 +10,7 @@ def test_a_new_video_passes_check(cli: Cli) -> None:
     result = cli("check", "--json")
 
     assert result.exit_code == 0
-    assert result.json() == {"ok": True, "errors": []}
+    assert result.json() == {"ok": True, "errors": [], "skipped": []}
 
 
 def test_check_reports_an_empty_title_with_video_field_and_problem(cli: Cli) -> None:
@@ -25,6 +25,7 @@ def test_check_reports_an_empty_title_with_video_field_and_problem(cli: Cli) -> 
     assert result.json() == {
         "ok": False,
         "errors": [{"video": "pervyy-serf", "field": "titles.0", "problem": "must not be empty"}],
+        "skipped": [],
     }
 
 
@@ -141,4 +142,4 @@ def test_check_of_an_empty_repository_passes(cli: Cli) -> None:
     result = cli("check", "--json")
 
     assert result.exit_code == 0
-    assert result.json() == {"ok": True, "errors": []}
+    assert result.json() == {"ok": True, "errors": [], "skipped": []}
