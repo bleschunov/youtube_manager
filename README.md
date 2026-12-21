@@ -16,10 +16,15 @@ Media (finished files, covers, rendered audio) stays outside git (ADR 0004). Man
 ## Data repository layout
 
 ```
+sources.json                      # format_version, sources: [{id, path}], the shared sources list
 videos/<video-id>/manifest.json   # format_version, video_id, title, description_file, tags,
+                                  # origins: [{source} | {video}], assets: [{path}], timeline,
                                   # finished_file: {path, sha256} (optional)
 videos/<video-id>/description.md
+videos/<video-id>/timeline.otio   # OpenTimelineIO JSON; "timeline": null marks a video without one
 ```
+
+Source and asset paths are media paths. `check` fails when a timeline clip uses a file that is neither an origin source's path nor an asset's path (compared after URL-decoding and Unicode NFC).
 
 ## Code layout
 
@@ -28,6 +33,8 @@ videos/<video-id>/description.md
 - `manifest.py`: the schema (pydantic, unknown fields forbidden) and its format version.
 - `check.py`: validation across files; returns a `Report` of `errors` and `skipped`, each a `Problem(video, field, problem)`.
 - `media.py`: the media store. Code asks the `MediaStore` interface (`unavailable()`, `verify(MediaFile)`); `open_media_store` returns the local folder store or one for an unconfigured root. Another storage goes behind the same interface.
+- `sources.py`: the shared sources list; its problems use `sources.json` as the video.
+- `timeline.py`: reads the `.otio` JSON directly (opentimelineio has no Python 3.14 wheels).
 - `transliteration.py`: the fixed table that makes video IDs.
 
 Tests run commands through the `cli` fixture in `tests/conftest.py` against a temporary data repository.

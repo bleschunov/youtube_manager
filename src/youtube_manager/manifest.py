@@ -3,9 +3,9 @@
 import json
 import re
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError, model_validator
 
 from youtube_manager.problems import WHOLE_MANIFEST, Problem
 
@@ -55,6 +55,30 @@ class FinishedFile(BaseModel):
     sha256: Sha256
 
 
+class Origin(BaseModel):
+    """A source or another video that a video was made from."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    source: NonEmptyStr | None = None
+    video: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def _names_exactly_one(self) -> Self:
+        if (self.source is None) == (self.video is None):
+            msg = "must name exactly one of source or video"
+            raise ValueError(msg)
+        return self
+
+
+class Asset(BaseModel):
+    """Anything other than origins that went into a video, such as music, by its media path."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    path: NonEmptyStr
+
+
 class Manifest(BaseModel):
     """One video. Unknown fields are errors, so a typo never passes silently."""
 
@@ -65,6 +89,10 @@ class Manifest(BaseModel):
     title: NonEmptyStr
     description_file: NonEmptyStr
     tags: list[NonEmptyStr]
+    origins: list[Origin]
+    assets: list[Asset]
+    # The OpenTimelineIO file next to the manifest; null marks a video that has none (ADR 0005).
+    timeline: NonEmptyStr | None
     finished_file: FinishedFile | None = None
 
 
@@ -78,6 +106,9 @@ def new_manifest(video_id: str, title: str) -> Manifest | list[Problem]:
             "title": title,
             "description_file": "description.md",
             "tags": [],
+            "origins": [],
+            "assets": [],
+            "timeline": "timeline.otio",
         },
     )
 
@@ -101,10 +132,11 @@ def validate(video: str, data: object) -> Manifest | list[Problem]:
     try:
         return Manifest.model_validate(data)
     except ValidationError as error:
-        return [_problem(video, detail) for detail in error.errors()]
+        return [problem_from(video, detail) for detail in error.errors()]
 
 
-def _problem(video: str, detail: ErrorDetails) -> Problem:
+def problem_from(video: str, detail: ErrorDetails) -> Problem:
+    """Turn one pydantic error into a problem naming the field and what is wrong."""
     field = ".".join(str(part) for part in detail["loc"]) or WHOLE_MANIFEST
     match detail["type"]:
         case "value_error":

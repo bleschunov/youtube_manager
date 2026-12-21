@@ -76,6 +76,16 @@ def test_new_writes_a_manifest_with_format_version_and_empty_description(
         "title": "первый серф",
         "description_file": "description.md",
         "tags": [],
+        "origins": [],
+        "assets": [],
+        "timeline": "timeline.otio",
     }
     assert (folder / "description.md").read_text() == ""
-    assert sorted(path.name for path in folder.iterdir()) == ["description.md", "manifest.json"]
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "description.md",
+        "manifest.json",
+        "timeline.otio",
+    ]
+    timeline = json.loads((folder / "timeline.otio").read_text())
+    assert timeline["OTIO_SCHEMA"] == "Timeline.1"
+    assert timeline["tracks"]["children"] == []
