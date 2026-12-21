@@ -8,17 +8,32 @@ request refused, 2 usage error.
 import argparse
 import json
 import sys
+import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from youtube_manager import transliteration
+import httpx
+
+from youtube_manager import channel_config, credentials, oauth, transliteration, youtube
 from youtube_manager.check import check
 from youtube_manager.errors import UserError
 from youtube_manager.store import Repository
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+@dataclass(frozen=True)
+class Services:
+    """The outside world commands reach: the network and the browser. Tests replace both."""
+
+    transport: httpx.BaseTransport | None = None
+    open_browser: Callable[[str], object] = webbrowser.open
+
+    def http(self) -> httpx.Client:
+        """Return an HTTP client over the transport."""
+        return httpx.Client(transport=self.transport, timeout=60)
 
 
 @dataclass(frozen=True)
@@ -36,7 +51,7 @@ class Command:
 
     name: str
     help: str
-    run: Callable[[argparse.Namespace, Repository], Outcome]
+    run: Callable[[argparse.Namespace, Repository, Services], Outcome]
     configure: Callable[[argparse.ArgumentParser], None] = field(default=lambda _: None)
 
 
@@ -45,7 +60,7 @@ def _configure_new(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--title", help="title of the video (default: the words)")
 
 
-def _run_new(args: argparse.Namespace, repo: Repository) -> Outcome:
+def _run_new(args: argparse.Namespace, repo: Repository, _services: Services) -> Outcome:
     words: list[str] = args.words
     video_id = transliteration.video_id(words)
     folder = repo.create_video(video_id, args.title or " ".join(words))
@@ -55,7 +70,7 @@ def _run_new(args: argparse.Namespace, repo: Repository) -> Outcome:
     )
 
 
-def _run_check(_args: argparse.Namespace, repo: Repository) -> Outcome:
+def _run_check(_args: argparse.Namespace, repo: Repository, _services: Services) -> Outcome:
     problems = check(repo)
     text = "\n".join(str(problem) for problem in problems) or "all manifests are valid"
     return Outcome(
@@ -65,9 +80,52 @@ def _run_check(_args: argparse.Namespace, repo: Repository) -> Outcome:
     )
 
 
+def _configure_login(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--client-secrets",
+        type=Path,
+        required=True,
+        help="client secrets file of a Google desktop OAuth client",
+    )
+    parser.add_argument("--channel", help="channel ID to configure if none is configured yet")
+
+
+def _run_login(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
+    channel_id = channel_config.resolve(repo, args.channel)
+    client_path: Path = args.client_secrets
+    client = credentials.read_client_secrets(client_path.read_text(encoding="utf-8"))
+    with services.http() as http:
+        tokens = oauth.authorize(client, http, services.open_browser)
+        channel = youtube.verify(youtube.YouTube(http, tokens.access_token), channel_id)
+    credentials.save(channel_id, credentials.Credentials(client, tokens.refresh_token))
+    channel_config.configure(repo, channel_id)
+    return Outcome(
+        {"ok": True, "channel_id": channel.channel_id, "channel_title": channel.title},
+        f"logged in to {channel.title} ({channel.channel_id}); the token is in the system keyring",
+    )
+
+
+def _run_status(_args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
+    channel_id = channel_config.require(repo)
+    creds = credentials.load(channel_id)
+    with services.http() as http:
+        channel = youtube.connect(http, creds, channel_id).channel()
+    return Outcome(
+        {
+            "ok": True,
+            "channel_id": channel.channel_id,
+            "channel_title": channel.title,
+            "credentials": creds.source,
+        },
+        f"connected to {channel.title} ({channel.channel_id}) with credentials from {creds.source}",
+    )
+
+
 COMMANDS = [
     Command("new", "create a video from Russian words", _run_new, _configure_new),
     Command("check", "validate every manifest", _run_check),
+    Command("login", "log in to the channel and keep the token", _run_login, _configure_login),
+    Command("status", "show the connected channel", _run_status),
 ]
 
 
@@ -86,11 +144,11 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, services: Services | None = None) -> int:
     """Run the command-line entry point and return the exit code."""
     args = _parser().parse_args(argv)
     try:
-        outcome: Outcome = args.run(args, Repository(args.repo))
+        outcome: Outcome = args.run(args, Repository(args.repo), services or Services())
     except UserError as error:
         outcome = Outcome({"ok": False, "error": str(error)}, f"error: {error}", exit_code=1)
     if args.json:
