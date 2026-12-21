@@ -7,6 +7,7 @@ request refused, 2 usage error.
 
 import argparse
 import json
+import os
 import sys
 import webbrowser
 from dataclasses import dataclass, field
@@ -18,10 +19,14 @@ import httpx
 from youtube_manager import channel_config, credentials, oauth, transliteration, youtube
 from youtube_manager.check import check
 from youtube_manager.errors import UserError
+from youtube_manager.media import open_media_store
 from youtube_manager.store import Repository
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+MEDIA_ROOT_ENV = "YOUTUBE_MANAGER_MEDIA_ROOT"
 
 
 @dataclass(frozen=True)
@@ -58,23 +63,41 @@ class Command:
 def _configure_new(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("words", nargs="+", help="Russian words the video ID is made from")
     parser.add_argument("--title", help="title of the video (default: the words)")
+    parser.add_argument("--short", action="store_true", help="create a Short, not a long video")
 
 
 def _run_new(args: argparse.Namespace, repo: Repository, _services: Services) -> Outcome:
     words: list[str] = args.words
     video_id = transliteration.video_id(words)
-    folder = repo.create_video(video_id, args.title or " ".join(words))
+    title = args.title or " ".join(words)
+    folder = repo.create_video(video_id, title, "short" if args.short else "long")
     return Outcome(
         {"ok": True, "video_id": video_id, "path": str(folder)},
         f"created {video_id} in {folder}",
     )
 
 
-def _run_check(_args: argparse.Namespace, repo: Repository, _services: Services) -> Outcome:
-    problems = check(repo)
-    text = "\n".join(str(problem) for problem in problems) or "all manifests are valid"
+def _configure_check(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--media-root",
+        type=Path,
+        default=os.environ.get(MEDIA_ROOT_ENV),
+        help=f"folder media paths are relative to (default: ${MEDIA_ROOT_ENV})",
+    )
+
+
+def _run_check(args: argparse.Namespace, repo: Repository, _services: Services) -> Outcome:
+    report = check(repo, open_media_store(args.media_root))
+    problems = report.errors
+    lines = [str(problem) for problem in problems] or ["all manifests are valid"]
+    lines += [f"skipped: {problem}" for problem in report.skipped]
+    text = "\n".join(lines)
     return Outcome(
-        {"ok": not problems, "errors": [problem.to_json() for problem in problems]},
+        {
+            "ok": not problems,
+            "errors": [problem.to_json() for problem in problems],
+            "skipped": [problem.to_json() for problem in report.skipped],
+        },
         text,
         exit_code=1 if problems else 0,
     )
@@ -123,7 +146,7 @@ def _run_status(_args: argparse.Namespace, repo: Repository, services: Services)
 
 COMMANDS = [
     Command("new", "create a video from Russian words", _run_new, _configure_new),
-    Command("check", "validate every manifest", _run_check),
+    Command("check", "validate every manifest", _run_check, _configure_check),
     Command("login", "log in to the channel and keep the token", _run_login, _configure_login),
     Command("status", "show the connected channel", _run_status),
 ]
