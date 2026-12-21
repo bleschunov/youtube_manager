@@ -40,6 +40,14 @@ class MediaStore(Protocol):
         """Return whether an available file exists with the expected checksum."""
         ...
 
+    def files(self, folder: str) -> list[str]:
+        """Return the paths of the visible files under a folder of an available store, sorted."""
+        ...
+
+    def checksum(self, path: str) -> str:
+        """Return the SHA-256 checksum of an available file."""
+        ...
+
 
 def open_media_store(root: Path | None) -> MediaStore:
     """Return the media store for the configured root; None means none is configured."""
@@ -52,6 +60,12 @@ class _Unconfigured:
 
     def verify(self, file: MediaFile) -> Verdict:
         raise NotImplementedError(file)
+
+    def files(self, folder: str) -> list[str]:
+        raise NotImplementedError(folder)
+
+    def checksum(self, path: str) -> str:
+        raise NotImplementedError(path)
 
 
 class LocalMediaStore:
@@ -69,9 +83,21 @@ class LocalMediaStore:
 
     def verify(self, file: MediaFile) -> Verdict:
         """Return whether an available file exists with the expected checksum."""
-        path = self.root / file.path
-        if not path.is_file():
+        if not (self.root / file.path).is_file():
             return Verdict.MISSING
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        return Verdict.OK if digest == file.sha256 else Verdict.CHECKSUM_MISMATCH
+        return Verdict.OK if self.checksum(file.path) == file.sha256 else Verdict.CHECKSUM_MISMATCH
+
+    def files(self, folder: str) -> list[str]:
+        """Return the paths of the visible files under a folder, sorted; none if it is absent."""
+        found = (self.root / folder).rglob("*")
+        return sorted(
+            path.relative_to(self.root).as_posix()
+            for path in found
+            # Hidden files include the ._ companions macOS leaves on external drives.
+            if path.is_file() and not path.name.startswith(".")
+        )
+
+    def checksum(self, path: str) -> str:
+        """Return the SHA-256 checksum of a file."""
+        with (self.root / path).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
