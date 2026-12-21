@@ -1,6 +1,8 @@
 """The manifest schema: the description of one video, with a format version."""
 
 import json
+import re
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
@@ -23,6 +25,36 @@ def _not_blank(value: str) -> str:
 NonEmptyStr = Annotated[str, AfterValidator(_not_blank)]
 
 
+def _inside_media_root(value: str) -> str:
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts:
+        msg = "must be a path inside the media root"
+        raise ValueError(msg)
+    return value
+
+
+MediaPath = Annotated[NonEmptyStr, AfterValidator(_inside_media_root)]
+
+
+def _sha256_digest(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        msg = "must be 64 lowercase hexadecimal digits"
+        raise ValueError(msg)
+    return value
+
+
+Sha256 = Annotated[str, AfterValidator(_sha256_digest)]
+
+
+class FinishedFile(BaseModel):
+    """A media file referred to by its path relative to the media root and its checksum."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    path: MediaPath
+    sha256: Sha256
+
+
 class Manifest(BaseModel):
     """One video. Unknown fields are errors, so a typo never passes silently."""
 
@@ -33,6 +65,7 @@ class Manifest(BaseModel):
     title: NonEmptyStr
     description_file: NonEmptyStr
     tags: list[NonEmptyStr]
+    finished_file: FinishedFile | None = None
 
 
 def new_manifest(video_id: str, title: str) -> Manifest | list[Problem]:
@@ -51,7 +84,7 @@ def new_manifest(video_id: str, title: str) -> Manifest | list[Problem]:
 
 def dump(manifest: Manifest) -> dict[str, object]:
     """Return the manifest as JSON data."""
-    return manifest.model_dump(mode="json")
+    return manifest.model_dump(mode="json", exclude_unset=True)
 
 
 def parse(video: str, text: str) -> Manifest | list[Problem]:
