@@ -20,7 +20,7 @@ These rules decide when the channel changes. Follow them on every run.
 - **`plan` changes nothing.** Run `plan`, `check` and `status` whenever useful.
 - **Existing uploads are approved by merging the pull request.** Change manifests on a branch and open a PR; CI posts the plan on it and applies after merge. Run `apply` locally for existing uploads (covers need the media drive) only with a plan made from the merged main branch.
 - **New uploads and re-uploads need an explicit "yes" from the channel manager in chat, to this plan.** Show the plan's `uploads` (video, finished file, title, access, release date, and `replaces` for a re-upload), ask, and wait. Only after a clear yes run `apply PLAN --yes`. A yes covers the plan it was given for: any new plan is asked about again. Without a yes, `apply` refuses the uploads; `--video ID` applies other videos alone.
-- **Videos are kept forever.** The tool has no way to delete a video, and a re-upload keeps the old upload on YouTube as history. Leave deletion to the channel manager in Studio, whatever the request.
+- **Videos are kept forever.** The tool has no way to delete a video, and a re-upload keeps the old upload on YouTube as history. Leave deletion of videos to the channel manager in Studio, whatever the request. Captions are different: a captions track removed from the manifest is removed from YouTube by the next apply, so point such a change out in the plan.
 - **Secrets stay hidden.** `login` opens the browser for the channel manager; tokens live in the keyring or CI secrets. Ask for no token and print none.
 - **One channel.** `channel.json` names the only channel the tool works with, and commands refuse any other. On a channel refusal, stop and tell the channel manager.
 
@@ -67,7 +67,7 @@ Import runs once, to create manifests from what is already on YouTube and on the
 2. `youtube-manager import --json` proposes video IDs in `import/video-ids.json`; the channel manager reviews them.
 3. `youtube-manager import --write --json` writes the manifests.
 4. `youtube-manager import --match --media-root /Volumes/drive --json` matches finished files; doubtful ones wait for a `decision` in `import/file-matches.json`.
-5. `youtube-manager import --fill --takeout ~/Takeout --metadata FOLDER --media-root /Volumes/drive --json` fills what the API lacks and lists the rest in `import/missing.json`.
+5. `youtube-manager import --fill --takeout ~/Takeout --metadata FOLDER --media-root /Volumes/drive --json` fills what the API lacks and lists the rest in `import/lacking.json`.
 6. `youtube-manager import --timelines FOLDER --frame-rate 25 --json` converts old edit plans.
 
 After import, `plan` should be empty; anything it lists is worth showing the channel manager.

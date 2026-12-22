@@ -9,11 +9,6 @@ if TYPE_CHECKING:
     from conftest import Cli
 
 
-@pytest.fixture(autouse=True)
-def _no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
-
-
 @pytest.fixture
 def media(tmp_path: Path) -> Path:
     path = tmp_path / "media"
@@ -38,7 +33,7 @@ def _missing(cli: Cli, media: Path) -> object:
     data = result.json()
     assert isinstance(data, dict)
     assert result.exit_code == 0, data
-    return data["missing"]
+    return data["missing_pairs"]
 
 
 def test_videos_without_a_finished_file_are_reported(cli: Cli, media: Path) -> None:

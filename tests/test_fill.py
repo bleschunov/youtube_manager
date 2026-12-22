@@ -2,8 +2,7 @@ import json
 import unicodedata
 from typing import TYPE_CHECKING
 
-import pytest
-from fake_youtube import CLIENT_ID, CLIENT_SECRET
+from conftest import CHANNEL, import_channel
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -11,32 +10,13 @@ if TYPE_CHECKING:
     from conftest import Cli
     from fake_youtube import FakeYouTube
 
-CHANNEL = "UCfakechannel0000000001"
-MISSING = "import/missing.json"
-
-
-@pytest.fixture(autouse=True)
-def _no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
-
-
-@pytest.fixture
-def connected(youtube: FakeYouTube, repo: Path, monkeypatch: pytest.MonkeyPatch) -> FakeYouTube:
-    youtube.add_channel(CHANNEL, "Серф")
-    (repo / "channel.json").write_text(
-        json.dumps({"format_version": 1, "channel_id": CHANNEL}), encoding="utf-8"
-    )
-    monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_ID", CLIENT_ID)
-    monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_SECRET", CLIENT_SECRET)
-    monkeypatch.setenv("YOUTUBE_MANAGER_REFRESH_TOKEN", youtube.grant_refresh_token(CHANNEL))
-    return youtube
+LACKING = "import/lacking.json"
 
 
 def _imported(cli: Cli, connected: FakeYouTube, *videos: tuple[str, str]) -> None:
     for youtube_id, title in videos:
         connected.add_video(CHANNEL, youtube_id, title=title)
-    assert cli("import").exit_code == 0
-    assert cli("import", "--write").exit_code == 0
+    import_channel(cli)
 
 
 def _fill(cli: Cli, *args: str) -> dict[str, object]:
@@ -51,6 +31,10 @@ def test_fill_lists_what_is_missing_for_every_imported_video(
     cli: Cli, connected: FakeYouTube, repo: Path
 ) -> None:
     _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"), ("aaaaaaaaaa2", "Волна"))
+    # A video not on YouTube yet has nothing to fetch, and a broken manifest is left to check.
+    assert cli("new", "Ещё", "не", "загружено").exit_code == 0
+    (repo / "videos" / "slomano").mkdir()
+    (repo / "videos" / "slomano" / "manifest.json").write_text("{", encoding="utf-8")
 
     data = _fill(cli)
 
@@ -58,14 +42,14 @@ def test_fill_lists_what_is_missing_for_every_imported_video(
         {
             "video_id": "pervyy-serf",
             "youtube_id": "aaaaaaaaaa1",
-            "missing": ["cover", "captions", "finished_file"],
+            "lacks": ["cover", "captions", "finished_file"],
             "thumbnail_url": None,
             "takeout_files": [],
         },
         {
             "video_id": "volna",
             "youtube_id": "aaaaaaaaaa2",
-            "missing": ["cover", "captions", "finished_file"],
+            "lacks": ["cover", "captions", "finished_file"],
             "thumbnail_url": None,
             "takeout_files": [],
         },
@@ -75,9 +59,9 @@ def test_fill_lists_what_is_missing_for_every_imported_video(
         "filled": [],
         "disagreements": [],
         "unread": [],
-        "missing": missing,
+        "lacking": missing,
     }
-    listed = json.loads((repo / MISSING).read_text(encoding="utf-8"))
+    listed = json.loads((repo / LACKING).read_text(encoding="utf-8"))
     assert listed == {"format_version": 1, "videos": missing}
     assert connected.modifying_requests() == []
 
@@ -131,11 +115,11 @@ def test_old_metadata_fills_old_name_captions_and_transcript_without_being_chang
     folder = cli.video_dir("pervyy-serf")
     assert (folder / "captions.ru.srt").read_text(encoding="utf-8").endswith("Привет\n")
     assert (folder / "transcript.txt").read_text(encoding="utf-8") == "Привет, океан."
-    assert data["missing"] == [
+    assert data["lacking"] == [
         {
             "video_id": "pervyy-serf",
             "youtube_id": "aaaaaaaaaa1",
-            "missing": ["cover", "finished_file"],
+            "lacks": ["cover", "finished_file"],
             "thumbnail_url": None,
             "takeout_files": [],
         }
@@ -164,6 +148,7 @@ def test_api_values_win_over_old_metadata_and_disagreements_are_reported(
                 "description": "Едем на океан.\n",
                 "tags": "океан, серф",
             },
+            {"url": "https://youtu.be/aaaaaaaaaa1", "tags": ["серф", "ветер"]},
             {"url": "https://youtu.be/zzzzzzzzzz9", "title": "Чужое видео"},
         ],
     )
@@ -177,7 +162,14 @@ def test_api_values_win_over_old_metadata_and_disagreements_are_reported(
             "kept": "Первый серф",
             "other": "Первый серфинг",
             "source": "receipts.json",
-        }
+        },
+        {
+            "video_id": "pervyy-serf",
+            "field": "tags",
+            "kept": ["серф", "океан"],
+            "other": ["серф", "ветер"],
+            "source": "receipts.json",
+        },
     ]
     assert data["unread"] == [{"source": "receipts.json", "problem": "names no imported upload"}]
     assert cli.read_manifest("pervyy-serf")["titles"] == ["Первый серф"]
@@ -219,7 +211,7 @@ def test_takeout_gives_thumbnail_urls_and_its_disagreements_are_reported(
         }
     ]
     assert data["unread"] == []
-    missing = data["missing"]
+    missing = data["lacking"]
     assert isinstance(missing, list)
     assert [item["thumbnail_url"] for item in missing] == [
         "https://i.ytimg.com/vi/aaaaaaaaaa1/x.jpg",
@@ -301,9 +293,9 @@ def test_a_cover_named_in_old_metadata_on_the_media_drive_fills_in_the_covers(
     assert data["unread"] == [
         {"source": "volna.json", "problem": "cover v.jpg is not on the media drive"}
     ]
-    missing = data["missing"]
+    missing = data["lacking"]
     assert isinstance(missing, list)
-    assert [item["missing"] for item in missing] == [
+    assert [item["lacks"] for item in missing] == [
         ["captions", "finished_file"],
         ["cover", "captions", "finished_file"],
     ]
@@ -322,6 +314,7 @@ def test_old_metadata_in_odd_shapes_is_used_where_it_can_be_and_reported_where_n
     _write(old, "both.json", {"a": "aaaaaaaaaa1", "b": "aaaaaaaaaa2"})
     _write(old, "broken.json", "{")
     _write(old, "numbers.json", "[1]")
+    _write(old, "._numbers.json", "\x00 a macOS companion")
 
     data = _fill(cli, "--metadata", str(old), "--metadata", str(tmp_path / "absent"))
 
@@ -389,15 +382,17 @@ def test_takeout_videos_named_by_title_are_listed_so_they_are_not_downloaded_aga
     _media(videos, "Волна.mp4")
     _media(videos, "Волна(1).mp4")
     _media(videos, "5 сентября 2025 г..mp4")
+    _media(videos, "._Волна.mp4")
+    _media(videos, "Волна.txt")
     _media(takeout / YOUTUBE / "video ideas", "idea.jpg")
     before = _tree(takeout)
 
     data = _fill(cli, "--takeout", str(takeout))
 
-    missing = data["missing"]
+    missing = data["lacking"]
     assert isinstance(missing, list)
     found = [
-        (item["video_id"], item["missing"], [_nfc(path) for path in item["takeout_files"]])
+        (item["video_id"], item["lacks"], [_nfc(path) for path in item["takeout_files"]])
         for item in missing
     ]
     assert found == [
@@ -423,7 +418,7 @@ def test_takeout_videos_named_by_title_are_listed_so_they_are_not_downloaded_aga
             [f"{YOUTUBE}/videos/Волна(1).mp4", f"{YOUTUBE}/videos/Волна.mp4"],
         ),
     ]
-    listed = json.loads((cli.repo / MISSING).read_text(encoding="utf-8"))
+    listed = json.loads((cli.repo / LACKING).read_text(encoding="utf-8"))
     assert listed["videos"] == missing
     assert data["filled"] == []
     assert _tree(takeout) == before
@@ -457,11 +452,75 @@ def test_takeout_videos_on_the_media_drive_fill_in_the_finished_file_when_unambi
         "path": f"Takeout/{source}",
         "sha256": "0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc",
     }
-    missing = data["missing"]
+    missing = data["lacking"]
     assert isinstance(missing, list)
-    assert [(item["video_id"], item["missing"]) for item in missing] == [
+    assert [(item["video_id"], item["lacks"]) for item in missing] == [
         ("pervyy-serf", ["cover", "captions"]),
         ("volna", ["cover", "captions", "finished_file"]),
         ("volna-2", ["cover", "captions", "finished_file"]),
     ]
     assert cli("check", "--media-root", str(media)).exit_code == 0
+
+
+def test_rerunning_fill_leaves_filled_fields_and_lists_nothing_for_a_complete_video(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"))
+    media = tmp_path / "media"
+    receipt = {"youtube_id": "aaaaaaaaaa1", "captions": "a.srt", "transcript": "a.txt"}
+    _write(media, "old/a.json", receipt | {"cover": "c.jpg"})
+    _write(media, "old/a.srt", "титры")
+    _write(media, "old/a.txt", "текст")
+    (media / "old" / "c.jpg").write_bytes(b"cover")
+    options = ("--metadata", str(media / "old"), "--media-root", str(media))
+    _fill(cli, *options)
+    manifest = cli.read_manifest("pervyy-serf")
+    manifest["finished_file"] = manifest["covers"][0]  # type: ignore[index]
+    cli.write_manifest("pervyy-serf", manifest)
+
+    data = _fill(cli, *options)
+
+    assert (data["filled"], data["lacking"]) == ([], [])
+    assert cli.read_manifest("pervyy-serf") == manifest
+
+
+def test_fill_without_last_applied_state_fills_and_reports_no_disagreement(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"))
+    (cli.video_dir("pervyy-serf") / "last_applied.json").unlink()
+    old = tmp_path / "old"
+    _write(old, "a.json", {"youtube_id": "aaaaaaaaaa1", "title": "Другое", "captions": "a.srt"})
+    _write(old, "a.srt", "титры")
+
+    data = _fill(cli, "--metadata", str(old))
+
+    filled = data["filled"]
+    assert isinstance(filled, list)
+    assert [item["field"] for item in filled] == ["captions"]
+    assert data["disagreements"] == []
+    assert not (cli.video_dir("pervyy-serf") / "last_applied.json").exists()
+
+
+def test_unreadable_captions_and_tables_are_reported(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"))
+    old = tmp_path / "old"
+    _write(old, "a.json", {"youtube_id": "aaaaaaaaaa1", "captions": "absent.srt"})
+    takeout = tmp_path / "Takeout"
+    _write(takeout, f"{YOUTUBE}/video metadata/videos.csv", "Video ID\naaaaaaaaaa1\n")
+    table = takeout / YOUTUBE / "video metadata" / "broken.csv"
+    table.write_bytes(b"Video ID\n\xff\xfe\n")
+
+    data = _fill(cli, "--metadata", str(old), "--takeout", str(takeout))
+
+    unread = data["unread"]
+    assert isinstance(unread, list)
+    assert [(item["source"], item["problem"].split(":")[0]) for item in unread] == [
+        (f"{YOUTUBE}/video metadata/broken.csv", "is not CSV"),
+        ("a.json", "cannot read absent.srt"),
+    ]
+    filled = data["filled"]
+    assert isinstance(filled, list)
+    assert "captions" not in [item["field"] for item in filled]

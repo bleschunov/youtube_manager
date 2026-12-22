@@ -142,7 +142,7 @@ def _add_sources(repo: Repository, media: MediaStore, known: dict[str, sources_l
         relative = PurePosixPath(path).relative_to(SOURCES_DIR)
         if path in paths or relative.suffix.lower() not in RECORDING_SUFFIXES:
             continue
-        base = transliteration.video_id([*relative.parent.parts, relative.stem])
+        base = transliteration.proposed_id([*relative.parent.parts, relative.stem])
         suffixed = (f"{base}-{n}" for n in count(2))
         source_id = next(id_ for id_ in chain([base], suffixed) if id_ not in taken)
         taken.add(source_id)
@@ -209,7 +209,7 @@ def _candidates(
 
 
 def _words(text: str) -> frozenset[str]:
-    return frozenset(transliteration.video_id([text]).split("-")) - {""}
+    return frozenset(transliteration.proposed_id([text]).split("-")) - {""}
 
 
 def _videos(paths: list[str]) -> list[str]:

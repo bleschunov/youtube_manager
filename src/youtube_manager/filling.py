@@ -1,10 +1,10 @@
-"""Import: what the API does not give, filled from older files, and the rest listed as missing.
+"""Import: what the API does not give, filled from older files, and the rest listed as lacking.
 
 Old metadata files (upload receipts, metadata kept next to the videos) are JSON; a record names
 its upload by a YouTube ID anywhere in its top-level text values, such as `youtube_id` or a
 watch URL. Older files are only read, never changed. A field is filled only while the manifest
-leaves it empty, so rerunning keeps what is already there. What is still missing afterwards is
-listed per video in `import/missing.json`, for an agent to fetch through the browser.
+leaves it empty, so rerunning keeps what is already there. What is still lacking afterwards is
+listed per video in `import/lacking.json`, for an agent to fetch through the browser.
 
 Takeout gives only its video metadata tables and its uploaded media, which is named by title;
 it holds neither captions nor covers of uploaded videos.
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from youtube_manager.media import MediaStore
     from youtube_manager.store import Repository
 
-MISSING = "import/missing.json"
+LACKING = "import/lacking.json"
 DEFAULT_CAPTIONS_LANGUAGE = "ru"
 # Takeout names its folders, files and possibly its columns in the account's language, so its
 # video metadata is found by its columns. Known names, lowercased, map to old metadata keys.
@@ -68,21 +68,21 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
 
-class Missing(_Model):
+class Lacking(_Model):
     """What no automatic route provided for one video."""
 
     video_id: str
     youtube_id: str
-    missing: list[Lack]
+    lacks: list[Lack]
     thumbnail_url: str | None = None
     takeout_files: list[str] = []
 
 
-class MissingList(_Model):
-    """Everything still missing, one list for fetching through the browser."""
+class LackingList(_Model):
+    """Everything still lacking, one list for fetching through the browser."""
 
     format_version: Literal[1] = 1
-    videos: list[Missing]
+    videos: list[Lacking]
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,7 @@ class Filled:
     filled: list[Fill] = field(default_factory=list)
     disagreements: list[Disagreement] = field(default_factory=list)
     unread: list[Unread] = field(default_factory=list)
-    missing: list[Missing] = field(default_factory=list)
+    lacking: list[Lacking] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -172,18 +172,18 @@ def fill(repo: Repository, media: MediaStore, metadata: list[Path], takeout: Pat
         lacking = _lacking(manifest)
         if lacking and manifest.upload:
             youtube_id = manifest.upload.youtube_id
-            result.missing.append(
-                Missing(
+            result.lacking.append(
+                Lacking(
                     video_id=video_id,
                     youtube_id=youtube_id,
-                    missing=lacking,
+                    lacks=lacking,
                     thumbnail_url=thumbnails.get(video_id),
                     takeout_files=takeout_files.get(video_id, [])
                     if "finished_file" in lacking
                     else [],
                 )
             )
-    write_json(repo.root / MISSING, MissingList(videos=result.missing).model_dump(mode="json"))
+    write_json(repo.root / LACKING, LackingList(videos=result.lacking).model_dump(mode="json"))
     return result
 
 

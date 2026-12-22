@@ -1,19 +1,12 @@
 import hashlib
 from typing import TYPE_CHECKING
 
-import pytest
-
 if TYPE_CHECKING:
     from pathlib import Path
 
     from conftest import Cli
 
 VIDEO = "pervyy-serf"
-
-
-@pytest.fixture(autouse=True)
-def _no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
 
 
 COVER = {"path": "covers/pervyy-serf-a.jpg", "sha256": "a" * 64}
@@ -271,7 +264,7 @@ EARLIER = {"youtube_id": "aaaaaaaaaaa", "uploaded_on": "2024-04-01", "reason": "
 
 
 def test_a_video_keeps_its_current_and_previous_uploads(cli: Cli) -> None:
-    _video_with(cli, upload=UPLOAD, previous_uploads=[EARLIER])
+    _video_with(cli, upload=UPLOAD, previous_uploads=[EARLIER], default_audio_language="ru")
 
     assert _errors(cli) == []
 
@@ -292,7 +285,12 @@ def test_an_upload_has_a_youtube_id_and_a_real_date(cli: Cli) -> None:
 
 
 def test_an_upload_appears_once_in_a_video_history(cli: Cli) -> None:
-    _video_with(cli, upload=UPLOAD, previous_uploads=[{**UPLOAD, "reason": "повтор"}])
+    _video_with(
+        cli,
+        upload=UPLOAD,
+        previous_uploads=[{**UPLOAD, "reason": "повтор"}],
+        default_audio_language="ru",
+    )
 
     assert _errors(cli) == [
         _error("previous_uploads.0.youtube_id", "upload dQw4w9WgXcQ is listed twice")

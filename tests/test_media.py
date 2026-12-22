@@ -11,11 +11,6 @@ if TYPE_CHECKING:
 VIDEO = "pervyy-serf"
 
 
-@pytest.fixture(autouse=True)
-def _no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
-
-
 @pytest.fixture
 def media(tmp_path: Path) -> Path:
     path = tmp_path / "media"

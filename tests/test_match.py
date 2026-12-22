@@ -12,11 +12,6 @@ if TYPE_CHECKING:
 MATCHES = "import/file-matches.json"
 
 
-@pytest.fixture(autouse=True)
-def _no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
-
-
 @pytest.fixture
 def media(tmp_path: Path) -> Path:
     path = tmp_path / "media"
@@ -57,7 +52,7 @@ def test_a_file_named_after_the_title_fills_in_the_finished_file(cli: Cli, media
     sha256 = _put(media, "finished/Первый серф.mp4")
 
     data = _match(cli, media)
-    del data["missing"]
+    del data["missing_pairs"]
 
     assert data == {
         "ok": True,
@@ -320,3 +315,17 @@ def test_a_decision_for_a_file_gone_from_the_drive_is_reported(
         ],
     }
     assert "finished_file" not in cli.read_manifest("serf-bali")
+
+
+def test_files_named_with_letters_it_cannot_spell_are_still_matched(
+    cli: Cli, media: Path, repo: Path
+) -> None:
+    _video(cli, "первый серф", "Первый серф")
+    _put(media, "finished/Первый серф 東京.mp4")
+    _put(media, "sources/東京/GX01.MP4")
+
+    data = _match(cli, media)
+
+    assert data["matched"] == [{"video_id": "pervyy-serf", "path": "finished/Первый серф 東京.mp4"}]
+    sources = json.loads((repo / "sources.json").read_text(encoding="utf-8"))
+    assert sources["sources"] == [{"id": "gx01", "path": "sources/東京/GX01.MP4"}]

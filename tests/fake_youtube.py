@@ -153,16 +153,19 @@ class FakeYouTube:
 
     The person at the browser signs in to `account_channel`; an account whose ID is not among
     `channels` has no channel. Set `quota_exhausted` to answer every API call with the 403 that
-    YouTube sends when the daily quota is spent, or `quota_remaining` to the units left today.
+    YouTube sends when the daily quota is spent, or `quota_remaining` to the units left today;
+    during an `outage` every API call gets a 502 page that is not JSON.
     `refuse_update` maps a YouTube ID to the reason a 400 answers its videos.update with, and
-    `refuse_captions` to the reason one answers any change to its captions with. `captions`
+    `refuse_captions` to the reason one answers any change to its captions with; the
+    connection drops on a videos.update of a YouTube ID in `drop_update`. `captions`
     holds every captions track by its ID.
 
     Resumable uploads keep their sessions in `upload_sessions`. The network can be made to fail
     during them: `drop_upload_after` keeps that many bytes of the file, then the connection
     drops; `lose_responses` is how many of the next answers to session URIs are lost after
     YouTube acted on the request; `refuse_chunks` is how many of the next chunks YouTube
-    answers with 503 without taking them.
+    answers with 503 without taking them; with `refuse_chunks_for` set, every chunk is refused
+    for good with that reason.
     """
 
     channels: dict[str, FakeChannel] = field(default_factory=dict)
@@ -171,13 +174,16 @@ class FakeYouTube:
     refuse_consent: bool = False
     quota_exhausted: bool = False
     quota_remaining: int | None = None
+    outage: bool = False
     refuse_update: dict[str, str] = field(default_factory=dict)
     refuse_captions: dict[str, str] = field(default_factory=dict)
+    drop_update: set[str] = field(default_factory=set)
     captions: dict[str, FakeCaption] = field(default_factory=dict)
     upload_sessions: dict[str, FakeUploadSession] = field(default_factory=dict)
     drop_upload_after: int | None = None
     lose_responses: int = 0
     refuse_chunks: int = 0
+    refuse_chunks_for: str | None = None
     requests: list[httpx.Request] = field(default_factory=list)
     issued_secrets: list[str] = field(default_factory=list)
     _codes: dict[str, _Grant] = field(default_factory=dict)
@@ -212,6 +218,7 @@ class FakeYouTube:
                 "channelTitle": channel.title,
                 "categoryId": "22",
                 "liveBroadcastContent": "none",
+                "defaultAudioLanguage": "ru",
                 "localized": {"title": title, "description": ""},
             },
             status={
@@ -352,6 +359,8 @@ class FakeYouTube:
             channel_id = self._access_tokens.get(token) if scheme == "Bearer" else None
             if channel_id is None:
                 return google_error(401, "authError", "Invalid Credentials")
+            if self.outage:
+                return httpx.Response(502, text="<html>Bad Gateway</html>")
             cost = QUOTA_COST[request.method, request.url.path.split("/youtube/v3/", 1)[1]]
             remaining = self.quota_remaining
             if self.quota_exhausted or (remaining is not None and remaining < cost):
@@ -430,6 +439,9 @@ class FakeYouTube:
         if video is None or channel is None or video.channel_id != channel.channel_id:
             return google_error(404, "videoNotFound", "The video cannot be found.")
         parts = _parts(request)
+        if video.youtube_id in self.drop_update:
+            msg = "connection reset by peer"
+            raise httpx.ReadError(msg, request=request)
         refused = None
         if video.youtube_id in self.refuse_update:
             reason = self.refuse_update[video.youtube_id]
@@ -509,6 +521,8 @@ class FakeYouTube:
     ) -> httpx.Response | None:
         """Keep the bytes of a chunk sent from where the upload stands, or refuse them."""
         assert first == len(session.received)
+        if self.refuse_chunks_for is not None:
+            return google_error(403, self.refuse_chunks_for, "The upload was refused.")
         if self.refuse_chunks:
             self.refuse_chunks -= 1
             return google_error(503, "backendError", "The service is unavailable.")
@@ -599,6 +613,9 @@ class FakeYouTube:
         caption = self.captions.get(request.url.params.get("id", ""))
         if caption is None or self._own_video(caption.youtube_id, channel) is None:
             return google_error(404, "captionNotFound", "The caption track cannot be found.")
+        if caption.youtube_id in self.refuse_captions:
+            reason = self.refuse_captions[caption.youtube_id]
+            return google_error(400, reason, "The captions were refused.")
         del self.captions[caption.caption_id]
         return httpx.Response(204)
 

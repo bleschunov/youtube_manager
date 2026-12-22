@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from youtube_manager import last_applied, manifest as manifest_schema, transliteration
+from youtube_manager import description, last_applied, manifest as manifest_schema, transliteration
 from youtube_manager.errors import UserError
 from youtube_manager.manifest import problem_from
 from youtube_manager.problems import Problem
@@ -74,7 +74,7 @@ def propose(repo: Repository, youtube: YouTube) -> int:
 
 def _proposal(video: ObservedVideo, taken: set[str]) -> Entry:
     title = video.fields.title
-    base = transliteration.video_id([title])
+    base = transliteration.proposed_id([title])
     suffixed = (f"{base}-{n}" for n in count(2))
     video_id = next(candidate for candidate in chain([base], suffixed) if candidate not in taken)
     taken.add(video_id)
@@ -171,7 +171,10 @@ def _write_video(
 ) -> None:
     fields = video.fields
     new = _valid(manifest_schema.new_manifest(video_id, fields.title, kind))
+    # Chapters YouTube shows become the list, so the text renders back to YouTube's exactly.
+    text, chapters = description.unrender(fields.description)
     data = manifest_schema.dump(new) | {
+        "chapters": [chapter.model_dump() for chapter in chapters],
         "tags": fields.tags,
         # Videos made before manifests have no timeline (ADR 0005).
         "timeline": None,
@@ -191,7 +194,7 @@ def _write_video(
         youtube_id=video.youtube_id, cover=None, captions={}, **fields.model_dump()
     )
     last_applied.write(repo, video_id, state)
-    repo.write_video(manifest, fields.description)
+    repo.write_video(manifest, text)
 
 
 def _valid(manifest: manifest_schema.Manifest | list[Problem]) -> manifest_schema.Manifest:

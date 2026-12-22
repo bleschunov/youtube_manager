@@ -74,8 +74,11 @@ def test_an_origin_source_needs_a_sources_list(cli: Cli) -> None:
     ]
 
 
-def test_a_video_marked_as_having_no_timeline_passes_check(cli: Cli) -> None:
-    video = _new_video(cli, "старый", "серф", timeline=None)
+def test_an_uploaded_video_marked_as_having_no_timeline_passes_check(cli: Cli) -> None:
+    upload = {"youtube_id": "aaaaaaaaaa1", "uploaded_on": "2020-01-01"}
+    video = _new_video(
+        cli, "старый", "серф", timeline=None, upload=upload, default_audio_language="ru"
+    )
     (cli.video_dir(video) / "timeline.otio").unlink()
 
     assert _errors(cli) == []
@@ -317,5 +320,14 @@ def test_timeline_paths_match_listed_paths_however_they_are_encoded(cli: Cli) ->
     )
     nfd = unicodedata.normalize("NFD", "music/йод.wav")
     _write_timeline(cli, video, [_clip(_file(quote("sources/пляж.mov"))), _clip(_file(nfd))])
+
+    assert _errors(cli) == []
+
+
+def test_a_timeline_may_use_the_finished_file_of_an_origin_video(cli: Cli) -> None:
+    finished = {"path": "finished/pervyy-serf.mp4", "sha256": "0" * 64}
+    _new_video(cli, "первый", "серф", finished_file=finished)
+    short = _new_video(cli, "шортс", "волна", origins=[{"video": "pervyy-serf"}])
+    _write_timeline(cli, short, [_clip(_file("finished/pervyy-serf.mp4"))])
 
     assert _errors(cli) == []

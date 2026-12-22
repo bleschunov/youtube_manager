@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn, override
 
 import httpx
 
@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 
 
 MEDIA_ROOT_ENV = "YOUTUBE_MANAGER_MEDIA_ROOT"
+USAGE_ERROR = 2
 
 
 @dataclass(frozen=True)
@@ -141,7 +142,7 @@ def _configure_login(parser: argparse.ArgumentParser) -> None:
 def _run_login(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
     channel_id = channel_config.resolve(repo, args.channel)
     client_path: Path = args.client_secrets
-    client = credentials.read_client_secrets(client_path.read_text(encoding="utf-8"))
+    client = credentials.read_client_secrets(_read(client_path, "the client secrets file"))
     with services.http() as http:
         tokens = oauth.authorize(client, http, services.open_browser)
         channel = youtube.verify(youtube.YouTube(http, tokens.access_token), channel_id)
@@ -169,21 +170,32 @@ def _run_status(_args: argparse.Namespace, repo: Repository, services: Services)
     )
 
 
+def _read(path: Path, what: str) -> str:
+    """Return the text of a file the command line names, or refuse when it cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        msg = f"cannot read {what}: {path} does not exist"
+        raise UserError(msg) from error
+
+
 def _configure_import(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--write",
         action="store_true",
         help=f"write manifests for the videos listed in {importer.ID_LIST}",
     )
-    parser.add_argument(
+    # Each offline step is its own run; asking for two would silently run only one.
+    step = parser.add_mutually_exclusive_group()
+    step.add_argument(
         "--match",
         action="store_true",
         help="match finished files on the media drive to videos; YouTube is not contacted",
     )
-    parser.add_argument(
+    step.add_argument(
         "--fill",
         action="store_true",
-        help="fill what the API does not give from older files and list what is missing",
+        help="fill what the API does not give from older files and list what is lacking",
     )
     parser.add_argument(
         "--metadata",
@@ -193,7 +205,7 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
         help="folder of old metadata files (JSON) to fill from; may be repeated",
     )
     parser.add_argument("--takeout", type=Path, help="extracted Google Takeout folder to fill from")
-    parser.add_argument(
+    step.add_argument(
         "--timelines",
         type=Path,
         metavar="FOLDER",
@@ -255,17 +267,17 @@ def _import_write(repo: Repository, session: youtube.YouTube) -> Outcome:
 
 def _import_match(repo: Repository, media: MediaStore) -> Outcome:
     result = matching.match(repo, media)
-    missing = gaps.gaps(repo, media)
+    pairs = gaps.gaps(repo, media)
     lines = [f"{match.video_id}: {match.path}" for match in result.matched]
     lines.append(
         f"matched {len(result.matched)} finished files; {result.doubtful} doubtful matches "
         f"wait for a decision in {matching.MATCHES}; {result.sources_added} sources added"
     )
     kinds = {
-        "videos_without_file": ("videos without a file", missing.videos_without_file),
-        "files_without_video": ("files without a video", missing.files_without_video),
-        "sources_without_video": ("sources without a video", missing.sources_without_video),
-        "videos_without_source": ("videos without a source", missing.videos_without_source),
+        "videos_without_file": ("videos without a file", pairs.videos_without_file),
+        "files_without_video": ("files without a video", pairs.files_without_video),
+        "sources_without_video": ("sources without a video", pairs.sources_without_video),
+        "videos_without_source": ("videos without a source", pairs.videos_without_source),
     }
     lines += [
         f"{label} ({len(items)})" + (f": {', '.join(items)}" if items else "")
@@ -278,7 +290,7 @@ def _import_match(repo: Repository, media: MediaStore) -> Outcome:
             "doubtful": result.doubtful,
             "list": matching.MATCHES,
             "sources_added": result.sources_added,
-            "missing": {
+            "missing_pairs": {
                 key: {"count": len(items), "items": items} for key, (_, items) in kinds.items()
             },
         },
@@ -296,15 +308,15 @@ def _import_fill(
         for item in result.disagreements
     ]
     lines += [f"unread: {item.source}: {item.problem}" for item in result.unread]
-    lines += [f"{item.video_id}: missing {', '.join(item.missing)}" for item in result.missing]
-    lines.append(f"{len(result.missing)} videos miss something; see {filling.MISSING}")
+    lines += [f"{item.video_id}: lacks {', '.join(item.lacks)}" for item in result.lacking]
+    lines.append(f"{len(result.lacking)} videos lack something; see {filling.LACKING}")
     return Outcome(
         {
             "ok": True,
             "filled": [asdict(fill) for fill in result.filled],
             "disagreements": [asdict(item) for item in result.disagreements],
             "unread": [asdict(item) for item in result.unread],
-            "missing": [item.model_dump(mode="json") for item in result.missing],
+            "lacking": [item.model_dump(mode="json") for item in result.lacking],
         },
         "\n".join(lines),
     )
@@ -365,7 +377,11 @@ def _run_plan(args: argparse.Namespace, repo: Repository, services: Services) ->
     data = plan.model_dump(mode="json")
     text = planner.describe(plan)
     if args.out is not None:
-        write_json(args.out, data)
+        try:
+            write_json(args.out, data)
+        except OSError as error:
+            msg = f"cannot save the plan to {args.out}: {error.strerror}"
+            raise UserError(msg) from error
         text += f"\nsaved the plan to {args.out}"
     return Outcome({"ok": True, "summary": summary, "plan": data}, text)
 
@@ -392,7 +408,7 @@ def _configure_apply(parser: argparse.ArgumentParser) -> None:
 
 def _run_apply(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
     plan_path: Path = args.plan
-    plan = applier.load(plan_path.read_text(encoding="utf-8"))
+    plan = applier.load(_read(plan_path, "the plan file"))
     channel_id = channel_config.require(repo)
     if plan.channel_id != channel_id:
         msg = f"the plan is for channel {plan.channel_id}, not the configured {channel_id}"
@@ -503,13 +519,27 @@ COMMANDS = [
 ]
 
 
-def _parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+class _UsageError(Exception):
+    """The command line does not say a command the CLI has; argparse's message says why."""
+
+
+class _JsonParser(argparse.ArgumentParser):
+    """A parser that leaves usage errors to `main`, to print as JSON."""
+
+    @override
+    def error(self, message: str) -> NoReturn:
+        raise _UsageError(message)
+
+
+def _parser(*, as_json: bool = False) -> argparse.ArgumentParser:
+    # Subparsers are made by the class of their parent, so JSON mode reaches every command.
+    parser_class = _JsonParser if as_json else argparse.ArgumentParser
+    common = parser_class(add_help=False)
     common.add_argument(
         "--repo", type=Path, default=Path(), help="data repository (default: current folder)"
     )
     common.add_argument("--json", action="store_true", help="print machine-readable JSON")
-    parser = argparse.ArgumentParser(prog="youtube-manager", description=__doc__)
+    parser = parser_class(prog="youtube-manager", description=__doc__)
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {version('youtube-manager')}"
     )
@@ -523,7 +553,15 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None, services: Services | None = None) -> int:
     """Run the command-line entry point and return the exit code."""
-    args = _parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        args = _parser(as_json="--json" in argv).parse_args(argv)
+    except _UsageError as error:
+        print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))  # noqa: T201
+        return USAGE_ERROR
+    except SystemExit as exited:
+        # --help, --version and usage errors for people, already printed by argparse.
+        return exited.code if isinstance(exited.code, int) else USAGE_ERROR
     try:
         outcome: Outcome = args.run(args, Repository(args.repo), services or Services())
     except UserError as error:
