@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import ValidationError
 
+from youtube_manager.errors import UserError
 from youtube_manager.managed import ManagedFields
 from youtube_manager.store import write_json
 
@@ -26,19 +27,20 @@ class LastApplied(ManagedFields):
     youtube_id: str
 
 
+def read(repo: Repository, video_id: str) -> LastApplied | None:
+    """Return the last applied state of a video, or None when nothing was applied yet."""
+    path = repo.text_file(video_id, LAST_APPLIED_FILE)
+    if not path.is_file():
+        return None
+    try:
+        return LastApplied.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError as error:
+        msg = f"{video_id}: {LAST_APPLIED_FILE} is invalid; it is written by import and apply only"
+        raise UserError(msg) from error
+
+
 def write(repo: Repository, video_id: str, state: LastApplied) -> None:
     """Record the last applied state of a video."""
     data = state.model_dump(mode="json")
     header = {key: data.pop(key) for key in ("format_version", "youtube_id")}
     write_json(repo.text_file(video_id, LAST_APPLIED_FILE), header | data)
-
-
-def read(repo: Repository, video_id: str) -> LastApplied | None:
-    """Return the last applied state of a video, or None if it has none or it cannot be read."""
-    path = repo.text_file(video_id, LAST_APPLIED_FILE)
-    if not path.is_file():
-        return None
-    try:
-        return LastApplied.model_validate_json(path.read_text(encoding="utf-8"), strict=False)
-    except ValidationError:
-        return None
