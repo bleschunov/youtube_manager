@@ -1,7 +1,8 @@
 import hashlib
+import json
 from typing import TYPE_CHECKING, cast
 
-from conftest import CHANNEL, FILM, ready_to_upload, save_plan
+from conftest import CHANNEL, FILM, edit, ready_to_upload, save_plan
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -380,3 +381,67 @@ def test_an_upload_starts_over_when_the_finished_file_changed_since_it_was_cut_o
     assert result.exit_code == 0
     [youtube_id] = connected.channels[CHANNEL].uploads
     assert connected.videos[youtube_id].content == recut
+
+
+def test_an_upload_youtube_will_not_start_fails_and_stays_planned(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    plan = save_plan(cli, tmp_path)
+    # Enough to connect, not for videos.insert.
+    connected.quota_remaining = 1
+
+    result = cli("apply", plan, "--yes", "--media-root", str(media))
+
+    assert result.exit_code == 1
+    assert "failed pervyy-serf: YouTube answered 403 quotaExceeded" in result.err
+    assert cli.read_manifest("pervyy-serf")["upload"] is None
+
+
+def test_an_upload_youtube_refuses_for_good_is_not_retried(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    connected.refuse_chunks_for = "forbidden"
+
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
+
+    assert result.exit_code == 1
+    assert "failed pervyy-serf: YouTube answered 403 forbidden" in result.err
+    assert cli.waits == []
+    assert cli.read_manifest("pervyy-serf")["upload"] is None
+
+
+def test_a_new_video_without_languages_is_uploaded_without_them(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    edit(cli, "pervyy-serf", default_language=None, default_audio_language=None)
+
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
+
+    assert result.exit_code == 0
+    [insert] = [r for r in connected.requests if r.method == "POST" and "uploadType" in str(r.url)]
+    snippet = json.loads(insert.content)["snippet"]
+    assert "defaultLanguage" not in snippet
+    assert "defaultAudioLanguage" not in snippet
+
+
+def test_an_upload_session_file_that_is_not_apply_s_is_refused(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    (cli.video_dir("pervyy-serf") / "upload_session.json").write_text("{}", encoding="utf-8")
+
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
+
+    assert result.exit_code == 1
+    assert (
+        "failed pervyy-serf: pervyy-serf: upload_session.json is invalid; "
+        "it is written by apply only" in result.err
+    )
+    assert connected.modifying_requests() == []

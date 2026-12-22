@@ -70,3 +70,19 @@ def test_import_refuses_more_than_one_offline_step(cli: Cli, tmp_path: Path) -> 
         "ok": False,
         "error": "argument --timelines: not allowed with argument --match",
     }
+
+
+def test_a_plan_that_cannot_be_saved_is_refused_and_leaves_no_partial_file(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    taken = tmp_path / "plans"
+    taken.mkdir()
+
+    result = cli("plan", "--out", str(taken), "--json")
+
+    assert result.exit_code == 1
+    data = result.json()
+    assert isinstance(data, dict)
+    assert str(data["error"]).startswith(f"cannot save the plan to {taken}:")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["data", "plans"]
+    assert connected.modifying_requests() == []

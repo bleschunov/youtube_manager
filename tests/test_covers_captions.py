@@ -262,3 +262,37 @@ def test_cover_and_captions_never_drift_so_resolve_refuses_them(
         assert result.err == f"error: pervyy-serf has no drift in: {name}\n"
     assert cli.read_manifest("pervyy-serf")["covers"] == [cover]
     assert _changes(cli) == [("pervyy-serf", "title", "drift")]
+
+
+def test_a_cover_youtube_refuses_fails_and_stays_pending(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    video = upload(connected)
+    import_channel(cli)
+    media = tmp_path / "media"
+    edit(cli, "pervyy-serf", covers=[_cover(media, "empty.jpg", b"")], active_cover=0)
+
+    result = cli("apply", save_plan(cli, tmp_path), "--media-root", str(media))
+
+    assert result.exit_code == 1
+    assert "failed pervyy-serf: YouTube answered 400 mediaBodyRequired" in result.err
+    assert video.thumbnail is None
+    assert _changes(cli) == [("pervyy-serf", "cover", "pending")]
+
+
+def test_a_captions_track_youtube_refuses_to_delete_stays_pending(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    upload(connected)
+    import_channel(cli)
+    edit(cli, "pervyy-serf", captions=[_captions(cli, "ru", SRT)])
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+    edit(cli, "pervyy-serf", captions=[])
+    connected.refuse_captions["aaaaaaaaaa1"] = "forbidden"
+
+    result = cli("apply", save_plan(cli, tmp_path))
+
+    assert result.exit_code == 1
+    assert "failed pervyy-serf: YouTube answered 400 forbidden" in result.err
+    assert len(connected.captions) == 1
+    assert _changes(cli) == [("pervyy-serf", "captions", "pending")]

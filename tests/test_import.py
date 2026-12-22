@@ -305,3 +305,22 @@ def test_import_proposes_an_id_for_a_title_with_letters_it_cannot_spell(
 
     assert result.exit_code == 0
     assert [entry["video_id"] for entry in _read_list(repo)] == ["serf-v"]
+
+
+def test_import_write_refuses_a_value_a_manifest_cannot_hold(
+    cli: Cli, connected: FakeYouTube, repo: Path
+) -> None:
+    connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф").snippet["defaultLanguage"] = (
+        "Russian"
+    )
+    assert cli("import").exit_code == 0
+
+    result = cli("import", "--write", "--json")
+
+    assert result.exit_code == 1
+    data = result.json()
+    assert isinstance(data, dict)
+    assert str(data["error"]).startswith(
+        "YouTube holds values a manifest cannot: pervyy-serf: default_language:"
+    )
+    assert not (repo / "videos").exists()

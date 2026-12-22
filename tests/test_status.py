@@ -131,3 +131,17 @@ def test_status_only_reads_from_youtube(
 
     assert youtube.requests
     assert youtube.modifying_requests() == []
+
+
+def test_status_reports_an_answer_youtube_did_not_explain(
+    cli: Cli, youtube: FakeYouTube, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    youtube.add_channel(CHANNEL, "Серф")
+    _configure(repo, CHANNEL)
+    _ci_credentials(monkeypatch, youtube.grant_refresh_token(CHANNEL))
+    youtube.outage = True
+
+    result = cli("status", "--json")
+
+    assert result.exit_code == 1
+    assert result.json() == {"ok": False, "error": "YouTube answered 502"}

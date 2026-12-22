@@ -32,7 +32,7 @@ def test_video_id_follows_the_fixed_transliteration_table(
 
 
 def test_video_id_refuses_a_letter_it_cannot_transliterate(cli: Cli) -> None:
-    result = cli("new", "серф", "海", "λ", "--json")
+    result = cli("new", "серф", "海", "海λ", "--json")
 
     assert result.exit_code == 1
     assert result.json() == {

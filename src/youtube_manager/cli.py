@@ -377,7 +377,11 @@ def _run_plan(args: argparse.Namespace, repo: Repository, services: Services) ->
     data = plan.model_dump(mode="json")
     text = planner.describe(plan)
     if args.out is not None:
-        write_json(args.out, data)
+        try:
+            write_json(args.out, data)
+        except OSError as error:
+            msg = f"cannot save the plan to {args.out}: {error.strerror}"
+            raise UserError(msg) from error
         text += f"\nsaved the plan to {args.out}"
     return Outcome({"ok": True, "summary": summary, "plan": data}, text)
 
