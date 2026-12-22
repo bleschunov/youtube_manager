@@ -155,7 +155,8 @@ class FakeYouTube:
     `channels` has no channel. Set `quota_exhausted` to answer every API call with the 403 that
     YouTube sends when the daily quota is spent, or `quota_remaining` to the units left today.
     `refuse_update` maps a YouTube ID to the reason a 400 answers its videos.update with, and
-    `refuse_captions` to the reason one answers any change to its captions with. `captions`
+    `refuse_captions` to the reason one answers any change to its captions with; the
+    connection drops on a videos.update of a YouTube ID in `drop_update`. `captions`
     holds every captions track by its ID.
 
     Resumable uploads keep their sessions in `upload_sessions`. The network can be made to fail
@@ -173,6 +174,7 @@ class FakeYouTube:
     quota_remaining: int | None = None
     refuse_update: dict[str, str] = field(default_factory=dict)
     refuse_captions: dict[str, str] = field(default_factory=dict)
+    drop_update: set[str] = field(default_factory=set)
     captions: dict[str, FakeCaption] = field(default_factory=dict)
     upload_sessions: dict[str, FakeUploadSession] = field(default_factory=dict)
     drop_upload_after: int | None = None
@@ -431,6 +433,9 @@ class FakeYouTube:
         if video is None or channel is None or video.channel_id != channel.channel_id:
             return google_error(404, "videoNotFound", "The video cannot be found.")
         parts = _parts(request)
+        if video.youtube_id in self.drop_update:
+            msg = "connection reset by peer"
+            raise httpx.ReadError(msg, request=request)
         refused = None
         if video.youtube_id in self.refuse_update:
             reason = self.refuse_update[video.youtube_id]

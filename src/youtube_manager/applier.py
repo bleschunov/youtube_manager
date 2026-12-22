@@ -3,9 +3,10 @@
 A plan is applied only as it was approved: apply gathers the states again and refuses when any
 planned video's states differ from those the plan was made from. Drift and conflicts are never
 applied. Each video with pending changes gets one videos.update with its complete snippet and
-status; a failure is recorded and the others go on, except when the quota is spent. New uploads
-and re-uploads need an explicit yes; each is uploaded, then gets its cover and captions like any
-other video. A re-upload never deletes the old video on YouTube.
+status; a failure, refused or a dropped connection, is recorded and the others go on, except
+when the quota is spent. New uploads and re-uploads need an explicit yes; each is uploaded,
+then gets its cover and captions like any other video. A re-upload never deletes the old
+video on YouTube.
 """
 
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, cast
 
+import httpx
 from pydantic import ValidationError
 
 from youtube_manager import last_applied, manifest as manifest_schema, states, uploader
@@ -94,7 +96,8 @@ def apply(  # noqa: PLR0913
     for index, (video_id, step) in enumerate(steps):
         try:
             step()
-        except UserError as error:
+        # A dropped connection or an unreadable file fails this video only; the rest go on.
+        except (UserError, httpx.HTTPError, OSError) as error:
             result.failed[video_id] = str(error)
             if isinstance(error, YouTubeError) and error.reason == "quotaExceeded":
                 result.not_attempted = [later for later, _ in steps[index + 1 :]]

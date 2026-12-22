@@ -215,6 +215,28 @@ def test_one_failed_video_does_not_hide_the_others(
     assert cli("plan").out.splitlines()[0] == "dva (aaaaaaaaaa2)"
 
 
+def test_a_dropped_connection_fails_one_video_and_the_others_are_applied(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    for youtube_id, title in THREE:
+        _upload(connected, youtube_id, title)
+    _import(cli)
+    for video_id in ("odin", "dva", "tri"):
+        _edit(cli, video_id, tags=["серф"])
+    plan = _plan(cli, tmp_path)
+    connected.drop_update.add("aaaaaaaaaa2")
+
+    result = cli("apply", plan, "--json")
+
+    assert result.exit_code == 1
+    assert result.json() == {
+        "ok": False,
+        "applied": ["odin", "tri"],
+        "failed": [{"video_id": "dva", "error": "connection reset by peer"}],
+        "not_attempted": [],
+    }
+
+
 def test_a_spent_quota_stops_apply_and_names_the_videos_not_attempted(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
