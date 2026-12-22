@@ -5,11 +5,13 @@ Get a `YouTube` through `connect`, which verifies the channel before anything el
 
 import json
 import secrets
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Literal
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
@@ -18,7 +20,7 @@ from youtube_manager.errors import UserError
 from youtube_manager.managed import ObservableFields
 
 if TYPE_CHECKING:
-    import httpx
+    from collections.abc import Callable
 
     from youtube_manager.credentials import Credentials
 
@@ -31,6 +33,14 @@ VIDEO_PARTS = "snippet,status,contentDetails"
 # Status properties the tool does not manage; an update sends them back as YouTube holds them,
 # because a status sent without them resets them.
 UNMANAGED_STATUS = ("publicStatsViewable", "containsSyntheticMedia")
+# A resumable upload sends the file in chunks of this size, a multiple of 256 KiB.
+UPLOAD_CHUNK = 32 * 256 * 1024
+# Seconds to wait before each retry of an upload that made no progress; then it gives up.
+UPLOAD_RETRY_DELAYS = (1, 2, 4, 8, 16, 32, 64)
+# Answers after which an upload is retried: YouTube is briefly unable to take it.
+RETRIABLE_STATUS = frozenset({500, 502, 503, 504})
+# The answer to a chunk of an unfinished upload.
+RESUME_INCOMPLETE = 308
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,8 @@ class ObservedVideo:
     fields: ObservableFields
     duration: timedelta
     published_on: date
+    # Why YouTube will not show the upload, such as `rejected: duplicate`; None while it may.
+    problem: str | None = None
 
 
 class _ApiModel(BaseModel):
@@ -74,6 +86,17 @@ class _Status(_ApiModel):
     embeddable: bool
     made_for_kids: bool
     self_declared_made_for_kids: bool | None = None
+    upload_status: str | None = None
+    failure_reason: str | None = None
+    rejection_reason: str | None = None
+
+    def problem(self) -> str | None:
+        """Return why YouTube rejected the upload or failed to process it, if it did."""
+        if self.upload_status == "rejected":
+            return f"rejected: {self.rejection_reason}"
+        if self.upload_status == "failed":
+            return f"failed: {self.failure_reason}"
+        return None
 
 
 class _ContentDetails(_ApiModel):
@@ -104,7 +127,11 @@ class _Video(_ApiModel):
             made_for_kids=status.made_for_kids if made_for_kids is None else made_for_kids,
         )
         return ObservedVideo(
-            self.id, fields, self.content_details.duration, snippet.published_at.date()
+            self.id,
+            fields,
+            self.content_details.duration,
+            snippet.published_at.date(),
+            status.problem(),
         )
 
 
@@ -164,13 +191,23 @@ class YouTubeError(UserError):
         self.reason = reason
 
 
+class UploadSessionExpiredError(YouTubeError):
+    """YouTube no longer knows a resumable upload session; the upload starts over."""
+
+
 class YouTube:
     """An authorized session with one channel."""
 
-    def __init__(self, http: httpx.Client, access_token: str) -> None:
-        """Wrap an HTTP client and an access token."""
+    def __init__(
+        self,
+        http: httpx.Client,
+        access_token: str,
+        sleep: Callable[[float], object] = time.sleep,
+    ) -> None:
+        """Wrap an HTTP client and an access token; `sleep` waits between upload retries."""
         self._http = http
         self._headers = {"Authorization": f"Bearer {access_token}"}
+        self._sleep = sleep
 
     def channel(self) -> ChannelInfo:
         """Return the channel the credentials act on."""
@@ -237,6 +274,105 @@ class YouTube:
         if response.is_error:
             raise _error(response)
 
+    def start_upload(
+        self, fields: ObservableFields, size: int, media_type: str, now: datetime
+    ) -> str:
+        """Start a resumable upload of a new video (videos.insert) and return its session URI.
+
+        The video gets the given fields; the session URI is where its bytes go.
+        """
+        body = {"snippet": _snippet(fields), "status": _status(fields, now)}
+        response = self._http.post(
+            f"{UPLOAD_API}/videos",
+            params={"uploadType": "resumable", "part": "snippet,status"},
+            json=body,
+            headers=self._headers
+            | {"X-Upload-Content-Length": str(size), "X-Upload-Content-Type": media_type},
+        )
+        if response.is_error:
+            raise _error(response)
+        return response.headers["Location"]
+
+    def upload_progress(self, session_uri: str, size: int) -> int | str:
+        """Return how many bytes of an upload YouTube has, or the YouTube ID once it is done.
+
+        Raises `UploadSessionExpiredError` when YouTube no longer knows the session.
+        """
+        return self._retrying(session_uri, size, None, None)
+
+    def send_upload(
+        self, session_uri: str, size: int, read: Callable[[int, int], bytes], offset: int
+    ) -> str:
+        """Send an upload's bytes from offset on and return the YouTube ID of the new video.
+
+        `read(offset, length)` returns part of the file. After a network failure or a brief
+        refusal, it asks YouTube how much arrived and goes on from there, waiting longer after
+        each try that made no progress until it gives up.
+        """
+        result = self._retrying(session_uri, size, read, offset)
+        if isinstance(result, int):  # pragma: no cover - sending goes on until the end
+            msg = "the upload ended before the file was sent"
+            raise YouTubeError(msg)
+        return result
+
+    def _retrying(
+        self,
+        session_uri: str,
+        size: int,
+        read: Callable[[int, int], bytes] | None,
+        offset: int | None,
+    ) -> int | str:
+        delays = iter(UPLOAD_RETRY_DELAYS)
+        # The most bytes YouTube is known to have; the delays start again only past it.
+        furthest = -1 if offset is None else offset
+        while True:
+            try:
+                result = self._upload_step(session_uri, size, read, offset)
+            except (httpx.TransportError, _Retriable) as error:
+                delay = next(delays, None)
+                if delay is None:
+                    msg = f"the upload was interrupted ({error}); apply again to resume it"
+                    raise YouTubeError(msg) from error
+                self._sleep(delay)
+                offset = None
+                continue
+            if isinstance(result, str) or read is None:
+                return result
+            if result > furthest:
+                furthest, delays = result, iter(UPLOAD_RETRY_DELAYS)
+            offset = result
+
+    def _upload_step(
+        self,
+        session_uri: str,
+        size: int,
+        read: Callable[[int, int], bytes] | None,
+        offset: int | None,
+    ) -> int | str:
+        """Send one chunk from offset, or ask for the progress when offset is None."""
+        if offset is None or read is None:
+            content, span = b"", "*"
+        else:
+            content = read(offset, min(UPLOAD_CHUNK, size - offset))
+            span = f"{offset}-{offset + len(content) - 1}"
+        response = self._http.put(
+            session_uri,
+            content=content,
+            headers=self._headers | {"Content-Range": f"bytes {span}/{size}"},
+        )
+        if response.status_code == RESUME_INCOMPLETE:
+            received = response.headers.get("Range")
+            return 0 if received is None else int(received.rpartition("-")[2]) + 1
+        if response.status_code == httpx.codes.NOT_FOUND:
+            msg = "YouTube no longer knows the upload session"
+            raise UploadSessionExpiredError(msg)
+        if response.status_code in RETRIABLE_STATUS:
+            raise _Retriable(response.status_code)
+        if response.is_error:
+            raise _error(response)
+        video_id: str = response.json()["id"]
+        return video_id
+
     def caption_tracks(self, youtube_id: str) -> list[CaptionTrack]:
         """Return the upload's standard captions tracks (captions.list, 50 units).
 
@@ -301,6 +437,13 @@ class YouTube:
         return data
 
 
+class _Retriable(Exception):  # noqa: N818 - a signal, not an error
+    """YouTube briefly could not take an upload's bytes."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"YouTube answered {status}")
+
+
 def _snippet(fields: ObservableFields) -> dict[str, object]:
     snippet: dict[str, object] = {
         "title": fields.title,
@@ -326,10 +469,15 @@ def _status(fields: ObservableFields, now: datetime) -> dict[str, object]:
     }
 
 
-def connect(http: httpx.Client, credentials: Credentials, channel_id: str) -> YouTube:
+def connect(
+    http: httpx.Client,
+    credentials: Credentials,
+    channel_id: str,
+    sleep: Callable[[float], object] = time.sleep,
+) -> YouTube:
     """Return a session with the configured channel, refusing any other."""
     access_token = oauth.refresh(credentials.client, http, credentials.refresh_token)
-    youtube = YouTube(http, access_token)
+    youtube = YouTube(http, access_token, sleep)
     verify(youtube, channel_id)
     return youtube
 

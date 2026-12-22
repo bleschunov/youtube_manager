@@ -56,6 +56,14 @@ class MediaStore(Protocol):
         """Return the content of an available file."""
         ...
 
+    def size(self, path: str) -> int:
+        """Return the size in bytes of an available file."""
+        ...
+
+    def read_range(self, path: str, offset: int, length: int) -> bytes:
+        """Return up to length bytes of an available file from offset on."""
+        ...
+
 
 def open_media_store(root: Path | None) -> MediaStore:
     """Return the media store for the configured root; None means none is configured."""
@@ -80,6 +88,12 @@ class _Unconfigured:
 
     def read(self, path: str) -> bytes:
         raise NotImplementedError(path)
+
+    def size(self, path: str) -> int:
+        raise NotImplementedError(path)
+
+    def read_range(self, path: str, offset: int, length: int) -> bytes:
+        raise NotImplementedError(path, offset, length)
 
 
 class LocalMediaStore:
@@ -119,6 +133,16 @@ class LocalMediaStore:
     def read(self, path: str) -> bytes:
         """Return the content of a file."""
         return (self.root / path).read_bytes()
+
+    def size(self, path: str) -> int:
+        """Return the size in bytes of a file."""
+        return (self.root / path).stat().st_size
+
+    def read_range(self, path: str, offset: int, length: int) -> bytes:
+        """Return up to length bytes of a file from offset on, without reading the rest."""
+        with (self.root / path).open("rb") as stream:
+            stream.seek(offset)
+            return stream.read(length)
 
     def media_path(self, file: Path) -> str | None:
         """Return the media path of an existing file under the root, or None if it is not."""

@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import webbrowser
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -49,10 +50,11 @@ MEDIA_ROOT_ENV = "YOUTUBE_MANAGER_MEDIA_ROOT"
 
 @dataclass(frozen=True)
 class Services:
-    """The outside world commands reach: the network and the browser. Tests replace both."""
+    """The outside world commands reach: network, browser and waiting. Tests replace them."""
 
     transport: httpx.BaseTransport | None = None
     open_browser: Callable[[str], object] = webbrowser.open
+    sleep: Callable[[float], object] = time.sleep
 
     def http(self) -> httpx.Client:
         """Return an HTTP client over the transport."""
@@ -338,7 +340,7 @@ def _run_plan(args: argparse.Namespace, repo: Repository, services: Services) ->
     with services.http() as http:
         session = youtube.connect(http, credentials.load(channel_id), channel_id)
         gathered = states.gather(repo, session)
-    plan = planner.plan(channel_id, gathered, datetime.now(UTC))
+    plan = planner.plan(channel_id, gathered, datetime.now(UTC), states.new_uploads(repo))
     summary = {kind: plan.count(kind) for kind in planner.KINDS}
     data = plan.model_dump(mode="json")
     text = planner.describe(plan)
@@ -357,6 +359,11 @@ def _configure_apply(parser: argparse.ArgumentParser) -> None:
         metavar="VIDEO_ID",
         help="apply only this video's changes; repeat for more",
     )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="carry out the plan's new uploads; only after the person said yes to this plan",
+    )
     _add_media_root(parser)
 
 
@@ -368,10 +375,13 @@ def _run_apply(args: argparse.Namespace, repo: Repository, services: Services) -
         msg = f"the plan is for channel {plan.channel_id}, not the configured {channel_id}"
         raise UserError(msg)
     with services.http() as http:
-        session = youtube.connect(http, credentials.load(channel_id), channel_id)
+        creds = credentials.load(channel_id)
+        session = youtube.connect(http, creds, channel_id, services.sleep)
         media = open_media_store(args.media_root)
         now = datetime.now(UTC)
-        result = applier.apply(repo, session, plan, now, media=media, chosen=args.videos)
+        result = applier.apply(
+            repo, session, plan, now, media=media, chosen=args.videos, yes=args.yes
+        )
     lines = [f"applied {video_id}" for video_id in result.applied]
     lines += [f"failed {video_id}: {error}" for video_id, error in result.failed.items()]
     lines += [f"not attempted {video_id}" for video_id in result.not_attempted]

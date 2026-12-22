@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict
 
 from youtube_manager.managed import UNOBSERVABLE, ManagedFields, ObservableFields
+from youtube_manager.manifest import FinishedFile
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -36,7 +37,8 @@ class VideoState(_Model):
     """The three states of one uploaded video.
 
     `last_applied` is None when none is recorded, `observed` when YouTube no longer has the upload.
-    `test` is true while a Test & Compare runs on the video.
+    `test` is true while a Test & Compare runs on the video. `problem` says why YouTube
+    rejected the upload or failed to process it, if it did.
     """
 
     video_id: str
@@ -45,6 +47,18 @@ class VideoState(_Model):
     last_applied: ManagedFields | None
     observed: ObservableFields | None
     test: bool
+    problem: str | None = None
+
+
+class NewUpload(_Model):
+    """A video without an upload, to be uploaded from its finished file with its intent.
+
+    The whole model is the basis apply compares, so a changed manifest or file refuses the plan.
+    """
+
+    video_id: str
+    finished_file: FinishedFile
+    intent: ManagedFields
 
 
 class Upload(_Model):
@@ -52,6 +66,12 @@ class Upload(_Model):
 
     video_id: str
     youtube_id: str
+
+
+class Rejected(Upload):
+    """An upload YouTube rejected or failed to process, and why; upload the video again."""
+
+    problem: str
 
 
 class Change(_Model):
@@ -81,31 +101,51 @@ class PlannedVideo(Upload):
 class Plan(_Model):
     """What would change on the channel; only videos with changes are listed.
 
-    `missing` lists uploads YouTube no longer has; nothing is planned for them.
+    `missing` lists uploads YouTube no longer has and `rejected` those it rejected or failed to
+    process; nothing is planned for either. `uploads` lists
+    videos to upload, which only an explicit yes lets apply carry out.
     """
 
     format_version: Literal[1] = FORMAT_VERSION
     channel_id: str
     videos: list[PlannedVideo]
     missing: list[Upload]
+    uploads: list[NewUpload] = []
+    rejected: list[Rejected] = []
 
     def count(self, kind: Kind) -> int:
         """Return how many changes of a kind the plan holds."""
         return sum(change.kind == kind for video in self.videos for change in video.changes)
 
 
-def plan(channel_id: str, states: list[VideoState], now: datetime) -> Plan:
-    """Compare every video's states and return the plan."""
+def plan(
+    channel_id: str,
+    states: list[VideoState],
+    now: datetime,
+    uploads: list[NewUpload] | None = None,
+) -> Plan:
+    """Compare every video's states and return the plan, with the new uploads given."""
     videos: list[PlannedVideo] = []
     missing: list[Upload] = []
+    rejected: list[Rejected] = []
     for state in states:
         if state.observed is None:
             missing.append(Upload(video_id=state.video_id, youtube_id=state.youtube_id))
             continue
+        if state.problem is not None:
+            upload = Upload(video_id=state.video_id, youtube_id=state.youtube_id)
+            rejected.append(Rejected(**upload.model_dump(), problem=state.problem))
+            continue
         video = _plan_video(state, state.observed, now)
         if video.changes:
             videos.append(video)
-    return Plan(channel_id=channel_id, videos=videos, missing=missing)
+    return Plan(
+        channel_id=channel_id,
+        videos=videos,
+        missing=missing,
+        uploads=uploads or [],
+        rejected=rejected,
+    )
 
 
 def _plan_video(
@@ -176,16 +216,27 @@ def _attention(change: Change) -> str | None:
 
 def describe(plan: Plan) -> str:
     """Return the plan as text for people."""
-    if not plan.videos and not plan.missing:
+    if not plan.videos and not plan.missing and not plan.uploads and not plan.rejected:
         return "no changes: YouTube matches the manifests"
     lines = [
+        f"+ new upload {upload.video_id}: {upload.finished_file.path} «{upload.intent.title}»"
+        for upload in plan.uploads
+    ]
+    lines += [
         f"{upload.video_id} ({upload.youtube_id}): YouTube no longer has this upload"
         for upload in plan.missing
+    ]
+    lines += [
+        f"{upload.video_id} ({upload.youtube_id}): YouTube {upload.problem}"
+        for upload in plan.rejected
     ]
     for video in plan.videos:
         lines.append(f"{video.video_id} ({video.youtube_id})")
         lines += [_describe(change) for change in video.changes]
-    lines.append(", ".join(f"{kind} {plan.count(kind)}" for kind in KINDS))
+    counts = [f"{kind} {plan.count(kind)}" for kind in KINDS]
+    if plan.uploads:
+        counts.append(f"new uploads {len(plan.uploads)}")
+    lines.append(", ".join(counts))
     return "\n".join(lines)
 
 
