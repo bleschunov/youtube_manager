@@ -5,11 +5,15 @@ Values are in the manifest's terms, not YouTube's: a private video scheduled to 
 chapters included.
 """
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from youtube_manager import description
 from youtube_manager.manifest import IsoDateTime
+
+if TYPE_CHECKING:
+    from youtube_manager.manifest import Manifest
 
 
 class ManagedFields(BaseModel):
@@ -28,3 +32,20 @@ class ManagedFields(BaseModel):
     license: Literal["youtube", "creativeCommon"]
     embeddable: bool
     made_for_kids: bool
+
+
+def intent(manifest: Manifest, description_text: str) -> ManagedFields:
+    """Return what a manifest says YouTube should hold, its description file given as text."""
+    return ManagedFields(
+        title=manifest.titles[manifest.active_title],
+        description=description.render(description_text, manifest.chapters),
+        tags=manifest.tags,
+        category_id=manifest.category_id,
+        default_language=manifest.default_language,
+        default_audio_language=manifest.default_audio_language,
+        access=manifest.access,
+        release_at=manifest.release_at,
+        license=manifest.license,
+        embeddable=manifest.embeddable,
+        made_for_kids=manifest.made_for_kids,
+    )

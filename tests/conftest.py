@@ -7,13 +7,15 @@ from typing import TYPE_CHECKING, override
 import keyring
 import keyring.backend
 import pytest
-from fake_youtube import FakeYouTube
+from fake_youtube import CLIENT_ID, CLIENT_SECRET, FakeYouTube
 
 from youtube_manager.cli import Services, main
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
+
+CHANNEL = "UCfakechannel0000000001"
 
 type JSON = dict[str, object] | list[object] | str | int | float | bool | None
 
@@ -112,3 +114,16 @@ def repo(tmp_path: Path) -> Path:
 @pytest.fixture
 def cli(repo: Path, capsys: pytest.CaptureFixture[str], youtube: FakeYouTube) -> Cli:
     return Cli(repo, capsys, youtube)
+
+
+@pytest.fixture
+def connected(youtube: FakeYouTube, repo: Path, monkeypatch: pytest.MonkeyPatch) -> FakeYouTube:
+    """A configured channel with CI credentials for it."""
+    youtube.add_channel(CHANNEL, "Серф")
+    (repo / "channel.json").write_text(
+        json.dumps({"format_version": 1, "channel_id": CHANNEL}), encoding="utf-8"
+    )
+    monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.setenv("YOUTUBE_MANAGER_REFRESH_TOKEN", youtube.grant_refresh_token(CHANNEL))
+    return youtube

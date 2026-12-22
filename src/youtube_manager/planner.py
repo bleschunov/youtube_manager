@@ -1,0 +1,192 @@
+"""The planner: a pure three-way comparison of intent, last applied and observed state.
+
+Per field, the manifest differing from the last applied state is a pending change, YouTube
+differing from it is drift, and both differing in different ways is a conflict, which is
+reported and never applied. The planner does no I/O; `states` gathers its input.
+
+A plan keeps the states it was made from (`basis`), so apply can refuse a saved plan when the
+manifest or YouTube has changed since.
+"""
+
+import json
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from youtube_manager.managed import ManagedFields
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+FORMAT_VERSION: Literal[1] = 1
+# The last applied value of a video that has no last applied state.
+_UNKNOWN = object()
+
+type Kind = Literal["pending", "drift", "conflict"]
+KINDS: tuple[Kind, ...] = ("pending", "drift", "conflict")
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class VideoState(_Model):
+    """The three states of one uploaded video.
+
+    `last_applied` is None when none is recorded, `observed` when YouTube no longer has the upload.
+    """
+
+    video_id: str
+    youtube_id: str
+    intent: ManagedFields
+    last_applied: ManagedFields | None
+    observed: ManagedFields | None
+
+
+class Upload(_Model):
+    """A video's upload, named by both IDs."""
+
+    video_id: str
+    youtube_id: str
+
+
+class Change(_Model):
+    """One field of one video that differs.
+
+    A pending change goes from `old` (on YouTube) to `new` (in the manifest); drift went from
+    `old` (last applied) to `new` (on YouTube); a conflict has the last applied value as `old`,
+    the manifest's as `new` and YouTube's as `observed`. `attention` marks a video becoming
+    public or a release date moving.
+    """
+
+    field: str
+    kind: Kind
+    old: object
+    new: object
+    observed: object = None
+    attention: bool = False
+
+
+class PlannedVideo(Upload):
+    """The changes of one video and the states they were worked out from."""
+
+    changes: list[Change]
+    basis: VideoState
+
+
+class Plan(_Model):
+    """What would change on the channel; only videos with changes are listed.
+
+    `missing` lists uploads YouTube no longer has; nothing is planned for them.
+    """
+
+    format_version: Literal[1] = FORMAT_VERSION
+    channel_id: str
+    videos: list[PlannedVideo]
+    missing: list[Upload]
+
+    def count(self, kind: Kind) -> int:
+        """Return how many changes of a kind the plan holds."""
+        return sum(change.kind == kind for video in self.videos for change in video.changes)
+
+
+def plan(channel_id: str, states: list[VideoState], now: datetime) -> Plan:
+    """Compare every video's states and return the plan."""
+    videos: list[PlannedVideo] = []
+    missing: list[Upload] = []
+    for state in states:
+        if state.observed is None:
+            missing.append(Upload(video_id=state.video_id, youtube_id=state.youtube_id))
+            continue
+        video = _plan_video(state, state.observed, now)
+        if video.changes:
+            videos.append(video)
+    return Plan(channel_id=channel_id, videos=videos, missing=missing)
+
+
+def _plan_video(state: VideoState, observed_fields: ManagedFields, now: datetime) -> PlannedVideo:
+    intent = state.intent.model_dump(mode="json")
+    if state.last_applied is None:
+        # Who changed what cannot be told, so every difference is a conflict.
+        observed = observed_fields.model_dump(mode="json")
+        last: dict[str, object] = dict.fromkeys(observed, _UNKNOWN)
+    else:
+        released = _released(observed_fields, state.last_applied, now)
+        observed = released.model_dump(mode="json")
+        last = state.last_applied.model_dump(mode="json")
+    changes: list[Change] = []
+    for name in ManagedFields.model_fields:
+        change = _compare(name, intent[name], last[name], observed[name])
+        if change is not None:
+            changes.append(change)
+    return PlannedVideo(
+        video_id=state.video_id, youtube_id=state.youtube_id, changes=changes, basis=state
+    )
+
+
+def _released(observed: ManagedFields, last: ManagedFields, now: datetime) -> ManagedFields:
+    """Return observed state with a release that happened on time read as the expected one.
+
+    Once a scheduled video goes public, YouTube stops reporting its release time.
+    """
+    release_at = last.release_at
+    on_time = release_at is not None and release_at <= now
+    if on_time and observed.access == "public" and observed.release_at is None:
+        return observed.model_copy(update={"release_at": release_at})
+    return observed
+
+
+def _compare(name: str, intent: object, last: object, observed: object) -> Change | None:
+    if intent == observed:
+        # Unchanged, or changed the same way on both sides: nothing to do.
+        return None
+    if last is _UNKNOWN:
+        change = Change(field=name, kind="conflict", old=None, new=intent, observed=observed)
+    elif observed == last:
+        change = Change(field=name, kind="pending", old=last, new=intent)
+    elif intent == last:
+        change = Change(field=name, kind="drift", old=last, new=observed)
+    else:
+        change = Change(field=name, kind="conflict", old=last, new=intent, observed=observed)
+    return change.model_copy(update={"attention": _attention(change) is not None})
+
+
+def _attention(change: Change) -> str | None:
+    """Return why a change must not go unnoticed, if it must not."""
+    if change.field == "access" and change.new == "public":
+        return "goes public"
+    if change.field == "release_at":
+        return "release date moves"
+    return None
+
+
+def describe(plan: Plan) -> str:
+    """Return the plan as text for people."""
+    if not plan.videos and not plan.missing:
+        return "no changes: YouTube matches the manifests"
+    lines = [
+        f"{upload.video_id} ({upload.youtube_id}): YouTube no longer has this upload"
+        for upload in plan.missing
+    ]
+    for video in plan.videos:
+        lines.append(f"{video.video_id} ({video.youtube_id})")
+        lines += [_describe(change) for change in video.changes]
+    lines.append(", ".join(f"{kind} {plan.count(kind)}" for kind in KINDS))
+    return "\n".join(lines)
+
+
+def _describe(change: Change) -> str:
+    if change.kind == "conflict":
+        values = (
+            f"last applied {_value(change.old)}, manifest {_value(change.new)}, "
+            f"YouTube {_value(change.observed)}"
+        )
+    else:
+        values = f"{_value(change.old)} -> {_value(change.new)}"
+    reason = _attention(change)
+    mark, note = ("!", f"  ({reason})") if reason else (" ", "")
+    return f"{mark} {change.kind:<9} {change.field}: {values}{note}"
+
+
+def _value(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)
