@@ -78,6 +78,10 @@ class Repository:
         """Return the path of a text file kept in a video's folder."""
         return self.video_dir(video_id) / name
 
+    def write_text(self, video_id: str, name: str, text: str) -> None:
+        """Replace a text file kept in a video's folder."""
+        write_atomically(self.text_file(video_id, name), text)
+
     def create_video(
         self, video_id: str, title: str, kind: Literal["long", "short"] = "long"
     ) -> Path:
