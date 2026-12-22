@@ -294,3 +294,14 @@ def test_import_keeps_chapters_as_a_list_and_the_plan_stays_empty(
     assert text == "Едем на океан.\n{{chapters}}\nПока!"
     assert isinstance(plan, dict)
     assert plan["summary"] == {"pending": 0, "drift": 0, "conflict": 0}
+
+
+def test_import_proposes_an_id_for_a_title_with_letters_it_cannot_spell(
+    cli: Cli, connected: FakeYouTube, repo: Path
+) -> None:
+    connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Серф в 東京")
+
+    result = cli("import")
+
+    assert result.exit_code == 0
+    assert [entry["video_id"] for entry in _read_list(repo)] == ["serf-v"]

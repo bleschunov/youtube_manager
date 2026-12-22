@@ -17,6 +17,10 @@ if TYPE_CHECKING:
         (["Серф", "2024", "GoPro"], "serf-2024-gopro"),
         (["волна,", "—  ветер!"], "volna-veter"),
         (["пляж-утро"], "plyazh-utro"),
+        (["Café", "Ñandú", "Über"], "cafe-nandu-uber"),
+        (["Їжак", "і", "Євген", "ґанок"], "yizhak-i-yevgen-ganok"),
+        (["Ўсё"], "wse"),
+        (["серф", "🌊", "x²"], "serf-x2"),
     ],
 )
 def test_video_id_follows_the_fixed_transliteration_table(
@@ -25,3 +29,14 @@ def test_video_id_follows_the_fixed_transliteration_table(
     result = cli("new", *words, "--json")
 
     assert result.json() == {"ok": True, "video_id": video_id, "path": str(cli.video_dir(video_id))}
+
+
+def test_video_id_refuses_a_letter_it_cannot_transliterate(cli: Cli) -> None:
+    result = cli("new", "серф", "海", "λ", "--json")
+
+    assert result.exit_code == 1
+    assert result.json() == {
+        "ok": False,
+        "error": "cannot transliterate '海', 'λ'; use Russian or Latin letters and digits",
+    }
+    assert not (cli.repo / "videos").exists()

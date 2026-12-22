@@ -320,3 +320,17 @@ def test_a_decision_for_a_file_gone_from_the_drive_is_reported(
         ],
     }
     assert "finished_file" not in cli.read_manifest("serf-bali")
+
+
+def test_files_named_with_letters_it_cannot_spell_are_still_matched(
+    cli: Cli, media: Path, repo: Path
+) -> None:
+    _video(cli, "первый серф", "Первый серф")
+    _put(media, "finished/Первый серф 東京.mp4")
+    _put(media, "sources/東京/GX01.MP4")
+
+    data = _match(cli, media)
+
+    assert data["matched"] == [{"video_id": "pervyy-serf", "path": "finished/Первый серф 東京.mp4"}]
+    sources = json.loads((repo / "sources.json").read_text(encoding="utf-8"))
+    assert sources["sources"] == [{"id": "gx01", "path": "sources/東京/GX01.MP4"}]

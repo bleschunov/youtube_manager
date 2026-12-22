@@ -74,7 +74,7 @@ def propose(repo: Repository, youtube: YouTube) -> int:
 
 def _proposal(video: ObservedVideo, taken: set[str]) -> Entry:
     title = video.fields.title
-    base = transliteration.video_id([title])
+    base = transliteration.proposed_id([title])
     suffixed = (f"{base}-{n}" for n in count(2))
     video_id = next(candidate for candidate in chain([base], suffixed) if candidate not in taken)
     taken.add(video_id)
