@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from youtube_manager import last_applied, managed, manifest as manifest_schema
 from youtube_manager.errors import UserError
+from youtube_manager.managed import ObservableFields
 from youtube_manager.media import MediaFile, Verdict
 from youtube_manager.store import write_json
 from youtube_manager.youtube import UploadSessionExpiredError
@@ -30,7 +31,10 @@ SESSION_FILE = "upload_session.json"
 
 
 class _Session(BaseModel):
-    """A resumable upload under way: where its bytes go and which file they come from."""
+    """A resumable upload under way: where its bytes go and what they make.
+
+    `fields` are what the video was started with; it gets them whatever the manifest says now.
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -38,6 +42,7 @@ class _Session(BaseModel):
     session_uri: str
     sha256: str
     size: int
+    fields: ObservableFields
 
 
 def upload(
@@ -47,21 +52,28 @@ def upload(
 
     Cover and captions are not part of the upload: the state records none of them.
     """
-    youtube_id = _resume(repo, youtube, media, new)
-    if youtube_id is None:
+    resumed = _resume(repo, youtube, media, new)
+    if resumed is not None:
+        youtube_id, fields = resumed
+    else:
         file = new.finished_file
         _verify(media, file.path, file.sha256)
         size = media.size(file.path)
         fields = managed.observable(new.intent)
         session_uri = youtube.start_upload(fields, size, _media_type(file.path), now)
-        session = _Session(session_uri=session_uri, sha256=file.sha256, size=size)
+        session = _Session(session_uri=session_uri, sha256=file.sha256, size=size, fields=fields)
         write_json(repo.text_file(new.video_id, SESSION_FILE), session.model_dump(mode="json"))
         youtube_id = youtube.send_upload(session_uri, size, _reader(media, file.path), 0)
-    return _record(repo, new, youtube_id, now)
+    return _record(repo, new, youtube_id, fields, now)
 
 
-def _resume(repo: Repository, youtube: YouTube, media: MediaStore, new: NewUpload) -> str | None:
-    """Finish an upload an earlier apply started; None when there is none to finish."""
+def _resume(
+    repo: Repository, youtube: YouTube, media: MediaStore, new: NewUpload
+) -> tuple[str, ObservableFields] | None:
+    """Finish an upload an earlier apply started; None when there is none to finish.
+
+    Returns the YouTube ID with the fields the upload was started with.
+    """
     session = _read_session(repo, new.video_id)
     if session is None:
         return None
@@ -81,7 +93,7 @@ def _resume(repo: Repository, youtube: YouTube, media: MediaStore, new: NewUploa
             f"{SESSION_FILE} to upload the new file"
         )
         raise UserError(msg)
-    return progress if isinstance(progress, str) else None
+    return (progress, session.fields) if isinstance(progress, str) else None
 
 
 def _verify(media: MediaStore, path: str, sha256: str) -> None:
@@ -103,9 +115,9 @@ def _reader(media: MediaStore, path: str) -> Callable[[int, int], bytes]:
 
 
 def _record(
-    repo: Repository, new: NewUpload, youtube_id: str, now: datetime
+    repo: Repository, new: NewUpload, youtube_id: str, sent: ObservableFields, now: datetime
 ) -> last_applied.LastApplied:
-    """Write the upload into the manifest and its metadata as last applied.
+    """Write the upload into the manifest and the fields it was sent with as last applied.
 
     A re-upload moves the upload it replaces into the previous uploads.
     """
@@ -119,7 +131,7 @@ def _record(
         history = [*history, new.replaces]
     repo.write_manifest(parsed.model_copy(update={"upload": current, "previous_uploads": history}))
     state = last_applied.LastApplied.model_validate(
-        new.intent.model_dump() | {"cover": None, "captions": {}, "youtube_id": youtube_id}
+        sent.model_dump() | {"cover": None, "captions": {}, "youtube_id": youtube_id}
     )
     last_applied.write(repo, new.video_id, state)
     repo.text_file(new.video_id, SESSION_FILE).unlink(missing_ok=True)

@@ -399,6 +399,30 @@ def test_an_upload_starts_over_when_the_finished_file_changed_since_it_was_cut_o
     assert connected.videos[youtube_id].content == recut
 
 
+def test_a_manifest_edit_made_while_an_upload_was_cut_off_is_applied_after_it_finishes(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    _cut_off(cli, connected, tmp_path)
+    edit(cli, "pervyy-serf", titles=["Мой первый серф (новое)"])
+
+    resumed = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
+
+    assert resumed.exit_code == 0
+    [youtube_id] = connected.channels[CHANNEL].uploads
+    assert connected.videos[youtube_id].snippet["title"] == "Мой первый серф"
+    plan = _plan_data(cli)
+    assert [
+        (change["field"], change["kind"])
+        for video in plan["videos"]
+        for change in cast("list[dict[str, str]]", video["changes"])
+    ] == [("title", "pending")]
+
+    assert cli("apply", save_plan(cli, tmp_path), "--media-root", str(media)).exit_code == 0
+    assert connected.videos[youtube_id].snippet["title"] == "Мой первый серф (новое)"
+
+
 def test_an_upload_finished_from_a_file_recut_since_is_not_recorded_as_the_new_file(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:

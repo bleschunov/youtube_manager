@@ -145,7 +145,7 @@ def _apply_upload(
     if new.intent.captions:
         pending["captions"] = new.intent.captions
     if pending:
-        observed = managed.observable(new.intent)
+        observed = managed.observable(state)
         update = _Update(new.video_id, state.youtube_id, pending, observed, state)
         return _apply_update(repo, youtube, media, update, now)
     return False
