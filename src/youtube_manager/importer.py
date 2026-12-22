@@ -75,12 +75,18 @@ def propose(repo: Repository, youtube: YouTube) -> int:
 
 def _proposal(video: ObservedVideo, taken: set[str]) -> Entry:
     title = video.fields.title
-    base = transliteration.proposed_id([title])
+    base = transliteration.proposed_id(_without_hashtags(title))
     suffixed = (f"{base}-{n}" for n in count(2))
     video_id = next(candidate for candidate in chain([base], suffixed) if candidate not in taken)
     taken.add(video_id)
     kind: Literal["long", "short"] = "short" if video.duration <= LONGEST_SHORT else "long"
     return Entry(youtube_id=video.youtube_id, video_id=video_id, kind=kind, title=title)
+
+
+def _without_hashtags(title: str) -> list[str]:
+    """Return the title's words without hashtags, or all of them if it holds nothing else."""
+    words = title.split()
+    return [word for word in words if not word.startswith("#")] or words
 
 
 @dataclass(frozen=True)

@@ -350,3 +350,17 @@ def test_import_lists_an_upload_youtube_repeats_across_pages_once(
         ("bbbbbbbbb02", "rolik-dva"),
         ("bbbbbbbbb01", "rolik-odin"),
     ]
+
+
+def test_import_leaves_hashtags_out_of_proposed_ids(
+    cli: Cli, connected: FakeYouTube, repo: Path
+) -> None:
+    connected.add_video(CHANNEL, "cccccccccc1", title="Первый серф #серф #океан")
+    connected.add_video(CHANNEL, "cccccccccc2", title="#волна #shorts")
+
+    cli("import")
+
+    assert [(e["youtube_id"], e["video_id"]) for e in _read_list(repo)] == [
+        ("cccccccccc2", "volna-shorts"),
+        ("cccccccccc1", "pervyy-serf"),
+    ]
