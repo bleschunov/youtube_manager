@@ -19,6 +19,7 @@ import httpx
 from youtube_manager import (
     channel_config,
     credentials,
+    gaps,
     importer,
     matching,
     oauth,
@@ -207,11 +208,22 @@ def _import_write(repo: Repository, session: youtube.YouTube) -> Outcome:
 
 def _import_match(repo: Repository, media: MediaStore) -> Outcome:
     result = matching.match(repo, media)
+    missing = gaps.gaps(repo, media)
     lines = [f"{match.video_id}: {match.path}" for match in result.matched]
     lines.append(
         f"matched {len(result.matched)} finished files; {result.doubtful} doubtful matches "
         f"wait for a decision in {matching.MATCHES}; {result.sources_added} sources added"
     )
+    kinds = {
+        "videos_without_file": ("videos without a file", missing.videos_without_file),
+        "files_without_video": ("files without a video", missing.files_without_video),
+        "sources_without_video": ("sources without a video", missing.sources_without_video),
+        "videos_without_source": ("videos without a source", missing.videos_without_source),
+    }
+    lines += [
+        f"{label} ({len(items)})" + (f": {', '.join(items)}" if items else "")
+        for label, items in kinds.values()
+    ]
     return Outcome(
         {
             "ok": True,
@@ -219,6 +231,9 @@ def _import_match(repo: Repository, media: MediaStore) -> Outcome:
             "doubtful": result.doubtful,
             "list": matching.MATCHES,
             "sources_added": result.sources_added,
+            "missing": {
+                key: {"count": len(items), "items": items} for key, (_, items) in kinds.items()
+            },
         },
         "\n".join(lines),
     )
