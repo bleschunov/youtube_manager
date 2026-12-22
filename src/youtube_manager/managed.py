@@ -53,6 +53,13 @@ class ManagedFields(ObservableFields):
     captions: dict[str, str]
 
 
+def observable(fields: ManagedFields) -> ObservableFields:
+    """Return the managed fields YouTube reports, leaving out cover, captions and the rest."""
+    return ObservableFields.model_validate(
+        fields.model_dump(include=set(ObservableFields.model_fields))
+    )
+
+
 def checksum(content: bytes) -> str:
     """Return the checksum a file is compared by."""
     return hashlib.sha256(content).hexdigest()

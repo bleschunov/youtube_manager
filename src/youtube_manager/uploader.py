@@ -11,9 +11,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from youtube_manager import last_applied, manifest as manifest_schema
+from youtube_manager import last_applied, managed, manifest as manifest_schema
 from youtube_manager.errors import UserError
-from youtube_manager.managed import ObservableFields
 from youtube_manager.media import MediaFile, Verdict
 from youtube_manager.store import write_json
 from youtube_manager.youtube import UploadSessionExpiredError
@@ -53,9 +52,7 @@ def upload(
         file = new.finished_file
         _verify(media, file.path, file.sha256)
         size = media.size(file.path)
-        fields = ObservableFields.model_validate(
-            new.intent.model_dump(exclude={"cover", "captions"})
-        )
+        fields = managed.observable(new.intent)
         session_uri = youtube.start_upload(fields, size, _media_type(file.path), now)
         session = _Session(session_uri=session_uri, sha256=file.sha256, size=size)
         write_json(repo.text_file(new.video_id, SESSION_FILE), session.model_dump(mode="json"))

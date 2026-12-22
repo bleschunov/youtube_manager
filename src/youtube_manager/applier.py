@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, cast
 import httpx
 from pydantic import ValidationError
 
-from youtube_manager import last_applied, manifest as manifest_schema, states, uploader
+from youtube_manager import last_applied, managed, manifest as manifest_schema, states, uploader
 from youtube_manager.errors import UserError
 from youtube_manager.managed import ObservableFields
 from youtube_manager.media import MediaFile, Verdict
@@ -145,9 +145,7 @@ def _apply_upload(
     if new.intent.captions:
         pending["captions"] = new.intent.captions
     if pending:
-        observed = ObservableFields.model_validate(
-            new.intent.model_dump(exclude={"cover", "captions"})
-        )
+        observed = managed.observable(new.intent)
         update = _Update(new.video_id, state.youtube_id, pending, observed, state)
         return _apply_update(repo, youtube, media, update, now)
     return False
