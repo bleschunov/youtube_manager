@@ -168,7 +168,8 @@ class FakeYouTube:
     during them: `drop_upload_after` keeps that many bytes of the file, then the connection
     drops; `lose_responses` is how many of the next answers to session URIs are lost after
     YouTube acted on the request; `refuse_chunks` is how many of the next chunks YouTube
-    answers with 503 without taking them; with `refuse_chunks_for` set, every chunk is refused
+    answers with 503 without taking them; `stall_chunks` is how many of the next chunks YouTube
+    answers with 308 without taking them; with `refuse_chunks_for` set, every chunk is refused
     for good with that reason.
     """
 
@@ -187,6 +188,7 @@ class FakeYouTube:
     drop_upload_after: int | None = None
     lose_responses: int = 0
     refuse_chunks: int = 0
+    stall_chunks: int = 0
     refuse_chunks_for: str | None = None
     requests: list[httpx.Request] = field(default_factory=list)
     issued_secrets: list[str] = field(default_factory=list)
@@ -530,6 +532,9 @@ class FakeYouTube:
         if self.refuse_chunks:
             self.refuse_chunks -= 1
             return google_error(503, "backendError", "The service is unavailable.")
+        if self.stall_chunks:
+            self.stall_chunks -= 1
+            return _resume_incomplete(session)
         content = request.content
         if self.drop_upload_after is not None:
             kept = max(self.drop_upload_after - len(session.received), 0)

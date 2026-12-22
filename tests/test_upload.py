@@ -318,6 +318,21 @@ def test_an_upload_that_makes_no_progress_gives_up_after_waiting_longer_each_tim
     assert cli.read_manifest("pervyy-serf")["upload"] is None
 
 
+def test_an_upload_youtube_keeps_answering_without_progress_gives_up_like_one_refused(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    connected.stall_chunks = 1000
+
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
+
+    assert result.exit_code == 1
+    assert "apply again to resume" in result.err
+    assert cli.waits == [1, 2, 4, 8, 16, 32, 64]
+    assert cli.read_manifest("pervyy-serf")["upload"] is None
+
+
 def test_an_upload_fails_without_the_drive_or_with_an_altered_file(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:

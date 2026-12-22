@@ -20,7 +20,7 @@ from youtube_manager.errors import UserError
 from youtube_manager.managed import ObservableFields
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from youtube_manager.credentials import Credentials
 
@@ -329,18 +329,25 @@ class YouTube:
             try:
                 result = self._upload_step(session_uri, size, read, offset)
             except (httpx.TransportError, _Retriable) as error:
-                delay = next(delays, None)
-                if delay is None:
-                    msg = f"the upload was interrupted ({error}); apply again to resume it"
-                    raise YouTubeError(msg) from error
-                self._sleep(delay)
+                self._wait(delays, str(error))
                 offset = None
                 continue
             if isinstance(result, str) or read is None:
                 return result
             if result > furthest:
                 furthest, delays = result, iter(UPLOAD_RETRY_DELAYS)
+            elif offset is not None:
+                # YouTube answered a chunk without taking it.
+                self._wait(delays, "YouTube took none of the bytes sent")
             offset = result
+
+    def _wait(self, delays: Iterator[float], cause: str) -> None:
+        """Wait the next retry delay, or give up when none is left."""
+        delay = next(delays, None)
+        if delay is None:
+            msg = f"the upload was interrupted ({cause}); apply again to resume it"
+            raise YouTubeError(msg)
+        self._sleep(delay)
 
     def _upload_step(
         self,
