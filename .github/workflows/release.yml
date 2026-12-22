@@ -1,0 +1,84 @@
+name: Release
+
+# Тег vX.Y.Z: проверка, sdist и wheel в GitHub Release, формула для Homebrew-тапа.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+
+      - name: Tag matches the version in pyproject.toml
+        run: |
+          version="$(uv version --short)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match version $version in pyproject.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - run: make check
+
+      - name: Build sdist and wheel
+        run: uv build --out-dir dist
+
+      - name: Write the Homebrew formula
+        run: |
+          uv run --frozen python tools/formula.py \
+            --sdist "dist/youtube_manager-$VERSION.tar.gz" \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/youtube_manager-$VERSION.tar.gz" \
+            > dist/youtube-manager.rb
+
+      - name: Create the GitHub release
+        run: gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag
+
+      # Needs the HOMEBREW_TAP_TOKEN secret: a fine-grained token with contents write access
+      # to bleschunov/homebrew-tap. Without it the formula stays attached to the release.
+      - name: Push the formula to the tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set; copy youtube-manager.rb from the release into the tap by hand"
+            exit 0
+          fi
+          git clone "https://x-access-token:$TAP_TOKEN@github.com/bleschunov/homebrew-tap.git" tap
+          cp dist/youtube-manager.rb tap/Formula/youtube-manager.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/youtube-manager.rb
+          git commit -m "youtube-manager $VERSION"
+          git push
+
+  # A clean macOS machine installs the release from the tap and runs the formula's test.
+  brew:
+    needs: release
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Install from the tap
+        if: env.TAP_TOKEN != ''
+        run: |
+          brew install bleschunov/tap/youtube-manager
+          brew test bleschunov/tap/youtube-manager
+          youtube-manager --version
