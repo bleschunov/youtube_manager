@@ -1,4 +1,5 @@
 import json
+import unicodedata
 from typing import TYPE_CHECKING
 
 import pytest
@@ -59,12 +60,14 @@ def test_fill_lists_what_is_missing_for_every_imported_video(
             "youtube_id": "aaaaaaaaaa1",
             "missing": ["cover", "captions", "finished_file"],
             "thumbnail_url": None,
+            "takeout_files": [],
         },
         {
             "video_id": "volna",
             "youtube_id": "aaaaaaaaaa2",
             "missing": ["cover", "captions", "finished_file"],
             "thumbnail_url": None,
+            "takeout_files": [],
         },
     ]
     assert data == {
@@ -134,6 +137,7 @@ def test_old_metadata_fills_old_name_captions_and_transcript_without_being_chang
             "youtube_id": "aaaaaaaaaa1",
             "missing": ["cover", "finished_file"],
             "thumbnail_url": None,
+            "takeout_files": [],
         }
     ]
     assert _tree(old) == before
@@ -179,6 +183,9 @@ def test_api_values_win_over_old_metadata_and_disagreements_are_reported(
     assert cli.read_manifest("pervyy-serf")["titles"] == ["Первый серф"]
 
 
+YOUTUBE = "YouTube and YouTube Music"
+PLAYLIST_CSV = "Video ID,Playlist Video Creation Timestamp,Video Title\naaaaaaaaaa1,2020,Другое\n"
+COMMENTS_CSV = "Comment ID,Channel ID,Video ID,Comment Text\nc1,UC1,aaaaaaaaaa1,Класс\n"
 TAKEOUT_CSV = (
     "Video ID,Approx Duration (ms),Video Title (Original),Video Description (Original),"
     "Privacy,Thumbnail URL\n"
@@ -192,13 +199,16 @@ def test_takeout_gives_thumbnail_urls_and_its_disagreements_are_reported(
 ) -> None:
     _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"), ("aaaaaaaaaa2", "Волна"))
     takeout = tmp_path / "Takeout"
-    _write(takeout, "YouTube и YouTube Music/метаданные видео/видео.csv", "\ufeff" + TAKEOUT_CSV)
-    _write(takeout, "YouTube и YouTube Music/история/история просмотра.json", "[]")
+    _write(takeout, f"{YOUTUBE}/video metadata/videos.csv", "\ufeff" + TAKEOUT_CSV)
+    # Other folders hold CSVs with video IDs too; they are not video metadata.
+    _write(takeout, f"{YOUTUBE}/playlists/Серфинг-videos.csv", PLAYLIST_CSV)
+    _write(takeout, f"{YOUTUBE}/comments/comments.csv", COMMENTS_CSV)
+    _write(takeout, f"{YOUTUBE}/channels/channel.csv", "Channel ID,Channel Title\nUC1,Серф\n")
     before = _tree(takeout)
 
     data = _fill(cli, "--takeout", str(takeout))
 
-    source = "YouTube и YouTube Music/метаданные видео/видео.csv"
+    source = f"{YOUTUBE}/video metadata/videos.csv"
     assert data["disagreements"] == [
         {
             "video_id": "pervyy-serf",
@@ -223,12 +233,39 @@ def test_a_takeout_without_video_metadata_is_reported_not_guessed(
 ) -> None:
     _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"))
     takeout = tmp_path / "Takeout"
-    _write(takeout, "YouTube/channels/channel.csv", "Channel ID,Channel Title\nUC1,Серф\n")
+    _write(takeout, f"{YOUTUBE}/channels/channel.csv", "Channel ID,Channel Title\nUC1,Серф\n")
+    _write(takeout, f"{YOUTUBE}/playlists/Серфинг-videos.csv", PLAYLIST_CSV)
 
     data = _fill(cli, "--takeout", str(takeout))
 
     assert data["unread"] == [
-        {"source": str(takeout), "problem": "holds no video metadata table with a Video ID column"}
+        {
+            "source": str(takeout),
+            "problem": f"holds no {YOUTUBE}/video metadata/*.csv with a known video ID column",
+        }
+    ]
+
+
+def test_a_video_metadata_table_without_a_known_video_id_column_is_reported_with_its_columns(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"), ("aaaaaaaaaa2", "Волна"))
+    takeout = tmp_path / "Takeout"
+    _write(takeout, f"{YOUTUBE}/video metadata/videos.csv", TAKEOUT_CSV)
+    _write(takeout, f"{YOUTUBE}/video metadata/video recordings.csv", "Clip,Place\nx,Бали\n")
+    _write(takeout, f"{YOUTUBE}/video metadata/video texts.csv", "")
+
+    data = _fill(cli, "--takeout", str(takeout))
+
+    assert data["unread"] == [
+        {
+            "source": f"{YOUTUBE}/video metadata/video recordings.csv",
+            "problem": "has no known video ID column; its columns: Clip, Place",
+        },
+        {
+            "source": f"{YOUTUBE}/video metadata/video texts.csv",
+            "problem": "has no known video ID column; its columns: none",
+        },
     ]
 
 
@@ -319,3 +356,112 @@ def test_rerunning_fill_keeps_what_the_manifest_already_holds(
 
     assert data["filled"] == []
     assert cli.read_manifest("pervyy-serf")["old_name"] == "исправлено"
+
+
+def _nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
+def _media(folder: Path, name: str) -> None:
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"video " + name.encode())
+
+
+def test_takeout_videos_named_by_title_are_listed_so_they_are_not_downloaded_again(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    _imported(
+        cli,
+        connected,
+        ("aaaaaaaaaa1", "Первый серф"),
+        ("aaaaaaaaaa2", 'Серф: день "1"?'),
+        ("aaaaaaaaaa3", "Волна"),
+        ("aaaaaaaaaa4", "Волна"),
+        ("aaaaaaaaaa5", "Без файла"),
+    )
+    takeout = tmp_path / "Takeout"
+    _write(takeout, f"{YOUTUBE}/video metadata/videos.csv", TAKEOUT_CSV)
+    videos = takeout / YOUTUBE / "videos"
+    # macOS may hand back decomposed names; they still name the same title.
+    _media(videos, unicodedata.normalize("NFD", "Первый серф.mp4"))
+    _media(videos, "Серф_ день _1__.mp4")
+    _media(videos, "Волна.mp4")
+    _media(videos, "Волна(1).mp4")
+    _media(videos, "5 сентября 2025 г..mp4")
+    _media(takeout / YOUTUBE / "video ideas", "idea.jpg")
+    before = _tree(takeout)
+
+    data = _fill(cli, "--takeout", str(takeout))
+
+    missing = data["missing"]
+    assert isinstance(missing, list)
+    found = [
+        (item["video_id"], item["missing"], [_nfc(path) for path in item["takeout_files"]])
+        for item in missing
+    ]
+    assert found == [
+        ("bez-fayla", ["cover", "captions", "finished_file"], []),
+        (
+            "pervyy-serf",
+            ["cover", "captions", "finished_file"],
+            [f"{YOUTUBE}/videos/Первый серф.mp4"],
+        ),
+        (
+            "serf-den-1",
+            ["cover", "captions", "finished_file"],
+            [f"{YOUTUBE}/videos/Серф_ день _1__.mp4"],
+        ),
+        (
+            "volna",
+            ["cover", "captions", "finished_file"],
+            [f"{YOUTUBE}/videos/Волна(1).mp4", f"{YOUTUBE}/videos/Волна.mp4"],
+        ),
+        (
+            "volna-2",
+            ["cover", "captions", "finished_file"],
+            [f"{YOUTUBE}/videos/Волна(1).mp4", f"{YOUTUBE}/videos/Волна.mp4"],
+        ),
+    ]
+    listed = json.loads((cli.repo / MISSING).read_text(encoding="utf-8"))
+    assert listed["videos"] == missing
+    assert data["filled"] == []
+    assert _tree(takeout) == before
+
+
+def test_takeout_videos_on_the_media_drive_fill_in_the_finished_file_when_unambiguous(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    _imported(
+        cli,
+        connected,
+        ("aaaaaaaaaa1", "Первый серф"),
+        ("aaaaaaaaaa3", "Волна"),
+        ("aaaaaaaaaa4", "Волна"),
+    )
+    media = tmp_path / "media"
+    takeout = media / "Takeout"
+    _write(takeout, f"{YOUTUBE}/video metadata/videos.csv", TAKEOUT_CSV)
+    videos = takeout / YOUTUBE / "videos"
+    videos.mkdir(parents=True)
+    (videos / "Первый серф.mp4").write_bytes(b"video")
+    _media(videos, "Волна.mp4")
+    _media(videos, "Волна(1).mp4")
+
+    data = _fill(cli, "--takeout", str(takeout), "--media-root", str(media))
+
+    source = f"{YOUTUBE}/videos/Первый серф.mp4"
+    fill = {"video_id": "pervyy-serf", "field": "finished_file", "source": source}
+    assert data["filled"] == [fill]
+    assert cli.read_manifest("pervyy-serf")["finished_file"] == {
+        "path": f"Takeout/{source}",
+        "sha256": "0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc",
+    }
+    missing = data["missing"]
+    assert isinstance(missing, list)
+    assert [(item["video_id"], item["missing"]) for item in missing] == [
+        ("pervyy-serf", ["cover", "captions"]),
+        ("volna", ["cover", "captions", "finished_file"]),
+        ("volna-2", ["cover", "captions", "finished_file"]),
+    ]
+    assert cli("check", "--media-root", str(media)).exit_code == 0
