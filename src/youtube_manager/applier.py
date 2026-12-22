@@ -4,7 +4,8 @@ A plan is applied only as it was approved: apply gathers the states again and re
 planned video's states differ from those the plan was made from. Drift and conflicts are never
 applied. Each video with pending changes gets one videos.update with its complete snippet and
 status; a failure is recorded and the others go on, except when the quota is spent. New uploads
-need an explicit yes; each is uploaded, then gets its cover and captions like any other video.
+and re-uploads need an explicit yes; each is uploaded, then gets its cover and captions like any
+other video. A re-upload never deletes the old video on YouTube.
 """
 
 from dataclasses import dataclass, field
@@ -72,7 +73,8 @@ def apply(  # noqa: PLR0913
         raise UserError(msg)
     current = {state.video_id: state for state in states.gather(repo, youtube)}
     changed = [video.video_id for video in videos if current.get(video.video_id) != video.basis]
-    waiting = {new.video_id: new for new in states.new_uploads(repo)}
+    reasons = {new.video_id: new.replaces.reason for new in uploads if new.replaces is not None}
+    waiting = {new.video_id: new for new in states.new_uploads(repo, reasons)}
     changed += [new.video_id for new in uploads if waiting.get(new.video_id) != new]
     if changed:
         msg = (
