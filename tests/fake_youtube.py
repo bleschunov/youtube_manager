@@ -13,7 +13,7 @@ import secrets
 import threading
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -28,7 +28,16 @@ API = "https://www.googleapis.com/youtube/v3"
 MAX_RESULTS = 50
 FIRST_UPLOAD_DAY = date(2024, 1, 1)
 # Units each faked call costs against the daily quota.
-QUOTA_COST = {"channels": 1, "playlistItems": 1, "videos": 1}
+QUOTA_COST = {
+    ("GET", "channels"): 1,
+    ("GET", "playlistItems"): 1,
+    ("GET", "videos"): 1,
+    ("PUT", "videos"): 50,
+}
+# Status properties an update keeps when it leaves them out; the others are reset.
+STATUS_KEPT = ("uploadStatus", "privacyStatus", "selfDeclaredMadeForKids", "containsSyntheticMedia")
+# Snippet properties YouTube sets itself; an update keeps them whatever it sends.
+SNIPPET_OUTPUT = ("publishedAt", "channelId", "thumbnails", "channelTitle", "liveBroadcastContent")
 
 CLIENT_ID = "fake-client-id.apps.googleusercontent.com"
 CLIENT_SECRET = "fake-client-secret"  # noqa: S105
@@ -99,6 +108,7 @@ class FakeYouTube:
     The person at the browser signs in to `account_channel`; an account whose ID is not among
     `channels` has no channel. Set `quota_exhausted` to answer every API call with the 403 that
     YouTube sends when the daily quota is spent, or `quota_remaining` to the units left today.
+    `refuse_update` maps a YouTube ID to the reason a 400 answers its videos.update with.
     """
 
     channels: dict[str, FakeChannel] = field(default_factory=dict)
@@ -107,6 +117,7 @@ class FakeYouTube:
     refuse_consent: bool = False
     quota_exhausted: bool = False
     quota_remaining: int | None = None
+    refuse_update: dict[str, str] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
     issued_secrets: list[str] = field(default_factory=list)
     _codes: dict[str, _Grant] = field(default_factory=dict)
@@ -224,6 +235,7 @@ class FakeYouTube:
             ("GET", f"{API}/channels"): self._authorized(self._channels_list),
             ("GET", f"{API}/playlistItems"): self._authorized(self._playlist_items_list),
             ("GET", f"{API}/videos"): self._authorized(self._videos_list),
+            ("PUT", f"{API}/videos"): self._authorized(self._videos_update),
         }
 
     def _token(self, request: httpx.Request) -> httpx.Response:
@@ -273,7 +285,7 @@ class FakeYouTube:
             channel_id = self._access_tokens.get(token) if scheme == "Bearer" else None
             if channel_id is None:
                 return google_error(401, "authError", "Invalid Credentials")
-            cost = QUOTA_COST[request.url.path.rsplit("/", 1)[-1]]
+            cost = QUOTA_COST[request.method, request.url.path.rsplit("/", 1)[-1]]
             remaining = self.quota_remaining
             if self.quota_exhausted or (remaining is not None and remaining < cost):
                 return google_error(
@@ -343,6 +355,68 @@ class FakeYouTube:
         ]
         items = [video.resource(parts) for video in visible]
         return httpx.Response(200, json={"kind": "youtube#videoListResponse", "items": items})
+
+    def _videos_update(self, request: httpx.Request, channel: FakeChannel | None) -> httpx.Response:
+        """Replace the sent parts whole, resetting what they leave out, as videos.update does."""
+        body = json.loads(request.content)
+        video = self.videos.get(body.get("id", ""))
+        if video is None or channel is None or video.channel_id != channel.channel_id:
+            return google_error(404, "videoNotFound", "The video cannot be found.")
+        parts = _parts(request)
+        refused = None
+        if video.youtube_id in self.refuse_update:
+            reason = self.refuse_update[video.youtube_id]
+            refused = google_error(400, reason, "The request metadata is invalid.")
+        elif set(body) - {"id"} != parts:
+            refused = google_error(400, "unexpectedPart", "every part sent must be named in part")
+        snippet = _replaced_snippet(video.snippet, body["snippet"]) if "snippet" in parts else None
+        status = _replaced_status(video.status, body["status"]) if "status" in parts else None
+        for part in (refused, snippet, status):
+            if isinstance(part, httpx.Response):
+                return part
+        if isinstance(snippet, dict):
+            video.snippet = snippet
+        if isinstance(status, dict):
+            video.status = status
+        return httpx.Response(200, json=video.resource(parts))
+
+
+def _replaced_snippet(
+    old: dict[str, object], sent: dict[str, object]
+) -> dict[str, object] | httpx.Response:
+    """Return the snippet after an update: what it leaves out is cleared or reset."""
+    if not sent.get("title"):
+        return google_error(400, "invalidTitle", "The request does not specify a title.")
+    if not sent.get("categoryId"):
+        return google_error(400, "invalidCategoryId", "The request does not specify a category.")
+    kept = {key: old[key] for key in SNIPPET_OUTPUT if key in old}
+    if "defaultLanguage" in old:
+        kept["defaultLanguage"] = old["defaultLanguage"]
+    new = kept | {"description": "", "defaultAudioLanguage": "en-US"} | sent
+    new["localized"] = {"title": new["title"], "description": new["description"]}
+    return new
+
+
+def _replaced_status(
+    old: dict[str, object], sent: dict[str, object]
+) -> dict[str, object] | httpx.Response:
+    """Return the status after an update: what it leaves out is kept or reset.
+
+    A release time (`publishAt`) is taken only for a private video sent as private; one already
+    past publishes the video at once.
+    """
+    publish_at = sent.get("publishAt")
+    if publish_at is not None and (
+        sent.get("privacyStatus") != "private" or old["privacyStatus"] != "private"
+    ):
+        return google_error(400, "invalidPublishAt", "Only a private video can be scheduled.")
+    kept = {key: old[key] for key in STATUS_KEPT if key in old}
+    new = kept | {"license": "youtube", "embeddable": False, "publicStatsViewable": False} | sent
+    if isinstance(publish_at, str) and datetime.fromisoformat(publish_at) <= datetime.now(UTC):
+        del new["publishAt"]
+        new["privacyStatus"] = "public"
+    new["madeForKids"] = new.get("selfDeclaredMadeForKids", False)
+    return new
 
 
 def _parts(request: httpx.Request) -> set[str]:
