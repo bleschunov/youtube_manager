@@ -174,9 +174,24 @@ def _read(path: Path, what: str) -> str:
     """Return the text of a file the command line names, or refuse when it cannot be read."""
     try:
         return path.read_text(encoding="utf-8")
-    except FileNotFoundError as error:
-        msg = f"cannot read {what}: {path} does not exist"
+    except (OSError, UnicodeDecodeError) as error:
+        msg = f"cannot read {what}: {path} {_unreadable(error)}"
         raise UserError(msg) from error
+
+
+# Why a file could not be read, by the error reading it raised.
+_UNREADABLE: tuple[tuple[type[Exception], str], ...] = (
+    (FileNotFoundError, "does not exist"),
+    (IsADirectoryError, "is a folder"),
+    (PermissionError, "is not readable"),
+    (UnicodeDecodeError, "is not UTF-8 text"),
+)
+
+
+def _unreadable(error: OSError | UnicodeDecodeError) -> str:
+    """Return why a file could not be read, as the end of a sentence about it."""
+    known = (reason for kind, reason in _UNREADABLE if isinstance(error, kind))
+    return next(known, f"cannot be read ({error})")
 
 
 def _configure_import(parser: argparse.ArgumentParser) -> None:

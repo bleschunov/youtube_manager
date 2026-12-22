@@ -38,6 +38,44 @@ def test_a_missing_plan_file_is_an_error_not_a_traceback(
     assert connected.modifying_requests() == []
 
 
+def test_a_plan_path_that_is_a_folder_or_not_text_is_an_error_not_a_traceback(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    binary = tmp_path / "plan.bin"
+    binary.write_bytes(b"\xff\xfe\x00plan")
+
+    folder = cli("apply", str(tmp_path), "--json")
+    not_text = cli("apply", str(binary), "--json")
+
+    assert (folder.exit_code, not_text.exit_code) == (1, 1)
+    assert folder.json() == {
+        "ok": False,
+        "error": f"cannot read the plan file: {tmp_path} is a folder",
+    }
+    assert not_text.json() == {
+        "ok": False,
+        "error": f"cannot read the plan file: {binary} is not UTF-8 text",
+    }
+    assert connected.modifying_requests() == []
+
+
+def test_an_unreadable_client_secrets_file_is_an_error_not_a_traceback(
+    cli: Cli, tmp_path: Path
+) -> None:
+    secrets = tmp_path / "secrets.json"
+    secrets.write_text("{}", encoding="utf-8")
+    secrets.chmod(0)
+
+    result = cli("login", "--client-secrets", str(secrets), "--channel", "UCx", "--json")
+
+    secrets.chmod(0o600)
+    assert result.exit_code == 1
+    assert result.json() == {
+        "ok": False,
+        "error": f"cannot read the client secrets file: {secrets} is not readable",
+    }
+
+
 def test_a_missing_client_secrets_file_is_an_error_not_a_traceback(
     cli: Cli, tmp_path: Path
 ) -> None:
