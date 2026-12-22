@@ -10,7 +10,7 @@ import json
 import os
 import sys
 import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,6 +21,9 @@ from youtube_manager import (
     applier,
     channel_config,
     credentials,
+    edit_plans,
+    filling,
+    gaps,
     importer,
     matching,
     oauth,
@@ -173,13 +176,50 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="match finished files on the media drive to videos; YouTube is not contacted",
     )
+    parser.add_argument(
+        "--fill",
+        action="store_true",
+        help="fill what the API does not give from older files and list what is missing",
+    )
+    parser.add_argument(
+        "--metadata",
+        type=Path,
+        action="append",
+        default=[],
+        help="folder of old metadata files (JSON) to fill from; may be repeated",
+    )
+    parser.add_argument("--takeout", type=Path, help="extracted Google Takeout folder to fill from")
+    parser.add_argument(
+        "--timelines",
+        type=Path,
+        metavar="FOLDER",
+        help="convert old edit plans named <video-id>.<ext> to timelines; YouTube is not contacted",
+    )
+    parser.add_argument(
+        "--frame-rate",
+        type=int,
+        help="frames a second of the timecodes in the edit plans (required with --timelines)",
+    )
     _add_media_root(parser)
+
+
+def _import_offline(args: argparse.Namespace, repo: Repository) -> Outcome | None:
+    """Run an import step that does not contact YouTube, if one was asked for."""
+    if args.match:
+        return _import_match(repo, open_media_store(args.media_root))
+    if args.fill:
+        media = open_media_store(args.media_root)
+        return _import_fill(repo, media, args.metadata, args.takeout)
+    if args.timelines:
+        return _import_timelines(args, repo)
+    return None
 
 
 def _run_import(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
     try:
-        if args.match:
-            return _import_match(repo, open_media_store(args.media_root))
+        offline = _import_offline(args, repo)
+        if offline is not None:
+            return offline
         channel_id = channel_config.require(repo)
         with services.http() as http:
             session = youtube.connect(http, credentials.load(channel_id), channel_id)
@@ -211,11 +251,22 @@ def _import_write(repo: Repository, session: youtube.YouTube) -> Outcome:
 
 def _import_match(repo: Repository, media: MediaStore) -> Outcome:
     result = matching.match(repo, media)
+    missing = gaps.gaps(repo, media)
     lines = [f"{match.video_id}: {match.path}" for match in result.matched]
     lines.append(
         f"matched {len(result.matched)} finished files; {result.doubtful} doubtful matches "
         f"wait for a decision in {matching.MATCHES}; {result.sources_added} sources added"
     )
+    kinds = {
+        "videos_without_file": ("videos without a file", missing.videos_without_file),
+        "files_without_video": ("files without a video", missing.files_without_video),
+        "sources_without_video": ("sources without a video", missing.sources_without_video),
+        "videos_without_source": ("videos without a source", missing.videos_without_source),
+    }
+    lines += [
+        f"{label} ({len(items)})" + (f": {', '.join(items)}" if items else "")
+        for label, items in kinds.values()
+    ]
     return Outcome(
         {
             "ok": True,
@@ -223,6 +274,55 @@ def _import_match(repo: Repository, media: MediaStore) -> Outcome:
             "doubtful": result.doubtful,
             "list": matching.MATCHES,
             "sources_added": result.sources_added,
+            "missing": {
+                key: {"count": len(items), "items": items} for key, (_, items) in kinds.items()
+            },
+        },
+        "\n".join(lines),
+    )
+
+
+def _import_fill(
+    repo: Repository, media: MediaStore, metadata: list[Path], takeout: Path | None
+) -> Outcome:
+    result = filling.fill(repo, media, metadata, takeout)
+    lines = [f"{fill.video_id}: filled {fill.field} from {fill.source}" for fill in result.filled]
+    lines += [
+        f"{item.video_id}: {item.field} kept from YouTube; {item.source} has {item.other!r}"
+        for item in result.disagreements
+    ]
+    lines += [f"unread: {item.source}: {item.problem}" for item in result.unread]
+    lines += [f"{item.video_id}: missing {', '.join(item.missing)}" for item in result.missing]
+    lines.append(f"{len(result.missing)} videos miss something; see {filling.MISSING}")
+    return Outcome(
+        {
+            "ok": True,
+            "filled": [asdict(fill) for fill in result.filled],
+            "disagreements": [asdict(item) for item in result.disagreements],
+            "unread": [asdict(item) for item in result.unread],
+            "missing": [item.model_dump(mode="json") for item in result.missing],
+        },
+        "\n".join(lines),
+    )
+
+
+def _import_timelines(args: argparse.Namespace, repo: Repository) -> Outcome:
+    rate: int | None = args.frame_rate
+    if rate is None or rate <= 0:
+        msg = "--timelines needs --frame-rate, the frames a second of the plans' timecodes"
+        raise UserError(msg)
+    result = edit_plans.convert(repo, args.timelines, rate, args.media_root)
+    lines = [f"{plan.plan}: {plan.problem}" for plan in result.unreadable]
+    lines.append(
+        f"converted {len(result.converted)} edit plans to timelines; kept "
+        f"{len(result.kept)} timelines made earlier; {len(result.unreadable)} plans unreadable"
+    )
+    return Outcome(
+        {
+            "ok": True,
+            "converted": result.converted,
+            "kept": result.kept,
+            "unreadable": [{"plan": p.plan, "problem": p.problem} for p in result.unreadable],
         },
         "\n".join(lines),
     )
