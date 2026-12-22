@@ -7,6 +7,9 @@ pending change, YouTube differing from it is drift, both differing in different 
 
 from typing import TYPE_CHECKING, Literal
 
+from pydantic import ValidationError
+
+from youtube_manager.errors import UserError
 from youtube_manager.managed import ManagedFields
 from youtube_manager.store import write_json
 
@@ -22,6 +25,18 @@ class LastApplied(ManagedFields):
 
     format_version: Literal[1] = FORMAT_VERSION
     youtube_id: str
+
+
+def read(repo: Repository, video_id: str) -> LastApplied | None:
+    """Return the last applied state of a video, or None when nothing was applied yet."""
+    path = repo.text_file(video_id, LAST_APPLIED_FILE)
+    if not path.is_file():
+        return None
+    try:
+        return LastApplied.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError as error:
+        msg = f"{video_id}: {LAST_APPLIED_FILE} is invalid; it is written by import and apply only"
+        raise UserError(msg) from error
 
 
 def write(repo: Repository, video_id: str, state: LastApplied) -> None:
