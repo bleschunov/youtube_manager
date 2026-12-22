@@ -2,6 +2,29 @@
 
 Describes every video of a YouTube channel in a manifest kept in a private git repository, checks the manifests and keeps the channel in step with them. Terms follow `GLOSSARY.md`; decisions are in `docs/adr/`.
 
+## Install
+
+```sh
+brew install bleschunov/tap/youtube-manager   # update: brew upgrade youtube-manager
+youtube-manager --version
+```
+
+Homebrew always installs the tap's latest release. CI pins a version by installing the release's wheel:
+
+```sh
+uv tool install "youtube-manager @ https://github.com/bleschunov/youtube_manager/releases/download/v0.1.0/youtube_manager-0.1.0-py3-none-any.whl"
+```
+
+## Releasing
+
+Set `version` in `pyproject.toml` (`uv version 0.2.0`), merge, then push the tag `v0.2.0`. `.github/workflows/release.yml` refuses a tag that differs from the version, runs `make check`, attaches the sdist, the wheel and the formula `youtube-manager.rb` to a GitHub release, pushes the formula to the tap and installs it on a clean macOS runner. `tools/formula.py` writes the formula: the release's sdist by checksum and every runtime dependency in `uv.lock` as a resource built from source (Homebrew installs with `--no-deps`), Linux-only ones under `on_linux`. The build backend is hatchling, which is pure Python, so Homebrew builds the release without compiling a backend; `pydantic-core` needs Rust at build time.
+
+Once, by hand:
+
+- [ ] Create a fine-grained token with contents read and write on `bleschunov/homebrew-tap` only, and save it as the `HOMEBREW_TAP_TOKEN` secret of this repository. Without it the release still works, the tap is not updated and the clean-install job is skipped: copy `youtube-manager.rb` from the release to `Formula/` in the tap.
+- [ ] Choose a license; add it to `pyproject.toml` and the formula's template in `tools/formula.py` (`brew audit` asks for one).
+- [ ] After the first release, check it on the Mac: `brew install bleschunov/tap/youtube-manager && brew test youtube-manager && brew audit --strict --online youtube-manager`.
+
 ## Usage
 
 ```sh
@@ -96,5 +119,6 @@ YouTube limits checked: title 100 characters, description 5000 characters after 
 - `states.py`: `gather` reads the `VideoState` of every uploaded video from the repository and YouTube, for plan and apply.
 - `youtube.py`: the YouTube adapter, the only code that talks to YouTube; get a session through `connect`, which verifies the channel first. `upload_ids()` pages through the uploads playlist; `videos(ids)` returns `ObservedVideo`s (fields, duration, upload date) in batches of 50; `update(id, fields, now)` sends the complete snippet and status; `set_thumbnail` uploads a cover; `caption_tracks`, `insert_captions`, `update_captions` and `delete_captions` manage captions tracks (multipart uploads to the upload endpoint). `YouTubeError.reason` carries YouTube's reason, such as `quotaExceeded`.
 - `oauth.py`, `credentials.py`, `channel_config.py`: login, the keyring or CI credentials, and the configured channel.
+- `tools/formula.py`: not part of the package; writes the Homebrew formula for a release from its sdist and `uv.lock`.
 
 Tests run commands through the `cli` fixture in `tests/conftest.py` against a temporary data repository. YouTube and Google OAuth are replaced at the HTTP boundary by the stateful `FakeYouTube` in `tests/fake_youtube.py` (the `youtube` fixture), handed to `main` as `Services(transport, open_browser)`; the keyring is replaced by an in-memory backend for every test. Grow the fake by adding state and a route in `FakeYouTube._routes`. `add_video` uploads a public, processed video kept as API-shaped `snippet`, `status` and `contentDetails` dicts; edit them to play Studio. videos.list returns only the requested parts, playlistItems pages by `maxResults`/`pageToken`, and `quota_remaining` spends units per call (`QUOTA_COST`) until YouTube's 403 `quotaExceeded`. `modifying_requests()` lists anything but reads and token calls. videos.update (50 units) replaces each sent part whole as YouTube does: `title` and `categoryId` required, omitted `description`/`tags` cleared, `defaultAudioLanguage` reset to `en-US`, `embeddable`/`publicStatsViewable` reset to false and `license` to `youtube`; `publishAt` is taken only for a private video sent as private, and a past one publishes at once. `refuse_update[youtube_id] = reason` makes one video's update fail with a 400, `refuse_captions` the same for its captions. A video's `thumbnail` holds the last cover set; `captions` holds every track by ID (`FakeCaption`). `QUOTA_COST` is keyed by method and the path after `youtube/v3/`, such as `thumbnails/set`.

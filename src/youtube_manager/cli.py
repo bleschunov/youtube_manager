@@ -12,6 +12,7 @@ import sys
 import webbrowser
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -477,6 +478,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     common.add_argument("--json", action="store_true", help="print machine-readable JSON")
     parser = argparse.ArgumentParser(prog="youtube-manager", description=__doc__)
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {version('youtube-manager')}"
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
     for command in COMMANDS:
         sub = subparsers.add_parser(command.name, help=command.help, parents=[common])
