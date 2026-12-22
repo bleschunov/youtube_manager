@@ -15,6 +15,11 @@ class TimelineError(Exception):
 
 def empty(name: str) -> dict[str, object]:
     """Return an OpenTimelineIO timeline with no tracks."""
+    return with_tracks(name, [])
+
+
+def with_tracks(name: str, tracks: list[dict[str, object]]) -> dict[str, object]:
+    """Return an OpenTimelineIO timeline holding the given tracks."""
     return {
         "OTIO_SCHEMA": "Timeline.1",
         "metadata": {},
@@ -28,7 +33,7 @@ def empty(name: str) -> dict[str, object]:
             "effects": [],
             "markers": [],
             "enabled": True,
-            "children": [],
+            "children": tracks,
         },
     }
 
@@ -104,3 +109,69 @@ def _active_reference(clip: dict[str, object]) -> dict[str, object]:
         raise TimelineError(msg)
     reference: dict[str, object] = references[key]
     return reference
+
+
+def rational_time(frames: float, rate: float) -> dict[str, object]:
+    """Return an OpenTimelineIO time: a number of frames at a frame rate."""
+    return {"OTIO_SCHEMA": "RationalTime.1", "value": float(frames), "rate": float(rate)}
+
+
+def time_range(start: float, duration: float, rate: float) -> dict[str, object]:
+    """Return an OpenTimelineIO time range, in frames at a frame rate."""
+    return {
+        "OTIO_SCHEMA": "TimeRange.1",
+        "start_time": rational_time(start, rate),
+        "duration": rational_time(duration, rate),
+    }
+
+
+def clip(name: str, path: str, source_range: dict[str, object]) -> dict[str, object]:
+    """Return a clip of a stretch of one media file."""
+    return {
+        "OTIO_SCHEMA": "Clip.2",
+        "metadata": {},
+        "name": name,
+        "source_range": source_range,
+        "effects": [],
+        "markers": [],
+        "enabled": True,
+        "media_references": {
+            "DEFAULT_MEDIA": {
+                "OTIO_SCHEMA": "ExternalReference.1",
+                "metadata": {},
+                "name": "",
+                "available_range": None,
+                "available_image_bounds": None,
+                "target_url": path,
+            }
+        },
+        "active_media_reference_key": "DEFAULT_MEDIA",
+    }
+
+
+def gap(source_range: dict[str, object]) -> dict[str, object]:
+    """Return a stretch of a track with nothing in it."""
+    return {
+        "OTIO_SCHEMA": "Gap.1",
+        "metadata": {},
+        "name": "",
+        "source_range": source_range,
+        "effects": [],
+        "markers": [],
+        "enabled": True,
+    }
+
+
+def track(name: str, kind: str, children: list[dict[str, object]]) -> dict[str, object]:
+    """Return a video or audio track holding clips and gaps in order."""
+    return {
+        "OTIO_SCHEMA": "Track.1",
+        "metadata": {},
+        "name": name,
+        "source_range": None,
+        "effects": [],
+        "markers": [],
+        "enabled": True,
+        "kind": kind,
+        "children": children,
+    }

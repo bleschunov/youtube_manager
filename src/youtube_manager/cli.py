@@ -20,6 +20,7 @@ import httpx
 from youtube_manager import (
     channel_config,
     credentials,
+    edit_plans,
     gaps,
     importer,
     matching,
@@ -173,6 +174,17 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="match finished files on the media drive to videos; YouTube is not contacted",
     )
+    parser.add_argument(
+        "--timelines",
+        type=Path,
+        metavar="FOLDER",
+        help="convert old edit plans named <video-id>.<ext> to timelines; YouTube is not contacted",
+    )
+    parser.add_argument(
+        "--frame-rate",
+        type=int,
+        help="frames a second of the timecodes in the edit plans (required with --timelines)",
+    )
     _add_media_root(parser)
 
 
@@ -180,6 +192,8 @@ def _run_import(args: argparse.Namespace, repo: Repository, services: Services) 
     try:
         if args.match:
             return _import_match(repo, open_media_store(args.media_root))
+        if args.timelines:
+            return _import_timelines(args, repo)
         channel_id = channel_config.require(repo)
         with services.http() as http:
             session = youtube.connect(http, credentials.load(channel_id), channel_id)
@@ -237,6 +251,28 @@ def _import_match(repo: Repository, media: MediaStore) -> Outcome:
             "missing": {
                 key: {"count": len(items), "items": items} for key, (_, items) in kinds.items()
             },
+        },
+        "\n".join(lines),
+    )
+
+
+def _import_timelines(args: argparse.Namespace, repo: Repository) -> Outcome:
+    rate: int | None = args.frame_rate
+    if rate is None or rate <= 0:
+        msg = "--timelines needs --frame-rate, the frames a second of the plans' timecodes"
+        raise UserError(msg)
+    result = edit_plans.convert(repo, args.timelines, rate, args.media_root)
+    lines = [f"{plan.plan}: {plan.problem}" for plan in result.unreadable]
+    lines.append(
+        f"converted {len(result.converted)} edit plans to timelines; kept "
+        f"{len(result.kept)} timelines made earlier; {len(result.unreadable)} plans unreadable"
+    )
+    return Outcome(
+        {
+            "ok": True,
+            "converted": result.converted,
+            "kept": result.kept,
+            "unreadable": [{"plan": p.plan, "problem": p.problem} for p in result.unreadable],
         },
         "\n".join(lines),
     )
