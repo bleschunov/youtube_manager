@@ -101,13 +101,19 @@ def _reader(media: MediaStore, path: str) -> Callable[[int, int], bytes]:
 def _record(
     repo: Repository, new: NewUpload, youtube_id: str, now: datetime
 ) -> last_applied.LastApplied:
-    """Write the upload into the manifest and its metadata as last applied."""
+    """Write the upload into the manifest and its metadata as last applied.
+
+    A re-upload moves the upload it replaces into the previous uploads.
+    """
     parsed = manifest_schema.parse(new.video_id, repo.read_manifest_text(new.video_id))
     if isinstance(parsed, list):  # pragma: no cover - the plan's basis was checked first
         msg = f"{new.video_id}: the manifest has problems"
         raise UserError(msg)
     current = manifest_schema.Upload(youtube_id=youtube_id, uploaded_on=now.date())
-    repo.write_manifest(parsed.model_copy(update={"upload": current}))
+    history = parsed.previous_uploads
+    if new.replaces is not None:
+        history = [*history, new.replaces]
+    repo.write_manifest(parsed.model_copy(update={"upload": current, "previous_uploads": history}))
     state = last_applied.LastApplied.model_validate(
         new.intent.model_dump() | {"cover": None, "captions": {}, "youtube_id": youtube_id}
     )

@@ -334,14 +334,33 @@ def _import_timelines(args: argparse.Namespace, repo: Repository) -> Outcome:
 
 def _configure_plan(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", type=Path, help="save the plan to this file for apply")
+    parser.add_argument(
+        "--reupload",
+        action="append",
+        dest="reuploads",
+        metavar="VIDEO_ID",
+        help="upload this video again from its finished file; repeat for more; needs --reason",
+    )
+    parser.add_argument(
+        "--reason", help="why the videos named by --reupload are uploaded again; kept as history"
+    )
 
 
 def _run_plan(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
+    reuploads: list[str] = args.reuploads or []
+    reason: str | None = args.reason.strip() if args.reason else None
+    if reuploads and reason is None:
+        msg = "--reupload needs --reason: say why the video is uploaded again"
+        raise UserError(msg)
+    if reason is not None and not reuploads:
+        msg = "--reason is only for --reupload"
+        raise UserError(msg)
     channel_id = channel_config.require(repo)
     with services.http() as http:
         session = youtube.connect(http, credentials.load(channel_id), channel_id)
         gathered = states.gather(repo, session)
-    plan = planner.plan(channel_id, gathered, datetime.now(UTC), states.new_uploads(repo))
+    uploads = states.new_uploads(repo, dict.fromkeys(reuploads, reason or ""))
+    plan = planner.plan(channel_id, gathered, datetime.now(UTC), uploads)
     summary = {kind: plan.count(kind) for kind in planner.KINDS}
     data = plan.model_dump(mode="json")
     text = planner.describe(plan)
@@ -363,7 +382,10 @@ def _configure_apply(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--yes",
         action="store_true",
-        help="carry out the plan's new uploads; only after the person said yes to this plan",
+        help=(
+            "carry out the plan's new uploads and re-uploads; "
+            "only after the person said yes to this plan"
+        ),
     )
     _add_media_root(parser)
 

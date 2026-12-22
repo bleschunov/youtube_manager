@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict
 
 from youtube_manager.managed import UNOBSERVABLE, ManagedFields, ObservableFields
-from youtube_manager.manifest import FinishedFile
+from youtube_manager.manifest import FinishedFile, PreviousUpload
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -51,14 +51,17 @@ class VideoState(_Model):
 
 
 class NewUpload(_Model):
-    """A video without an upload, to be uploaded from its finished file with its intent.
+    """A video to upload from its finished file with its intent.
 
-    The whole model is the basis apply compares, so a changed manifest or file refuses the plan.
+    `replaces` is set for a deliberate re-upload: the current upload, with the reason, that
+    becomes history once the new one is up. The old video stays on YouTube. The whole model is
+    the basis apply compares, so a changed manifest or file refuses the plan.
     """
 
     video_id: str
     finished_file: FinishedFile
     intent: ManagedFields
+    replaces: PreviousUpload | None = None
 
 
 class Upload(_Model):
@@ -124,11 +127,17 @@ def plan(
     now: datetime,
     uploads: list[NewUpload] | None = None,
 ) -> Plan:
-    """Compare every video's states and return the plan, with the new uploads given."""
+    """Compare every video's states and return the plan, with the new uploads given.
+
+    A video being re-uploaded gets no changes planned for its old upload, which it replaces.
+    """
     videos: list[PlannedVideo] = []
     missing: list[Upload] = []
     rejected: list[Rejected] = []
+    replaced = {new.video_id for new in uploads or [] if new.replaces is not None}
     for state in states:
+        if state.video_id in replaced:
+            continue
         if state.observed is None:
             missing.append(Upload(video_id=state.video_id, youtube_id=state.youtube_id))
             continue
@@ -218,10 +227,7 @@ def describe(plan: Plan) -> str:
     """Return the plan as text for people."""
     if not plan.videos and not plan.missing and not plan.uploads and not plan.rejected:
         return "no changes: YouTube matches the manifests"
-    lines = [
-        f"+ new upload {upload.video_id}: {upload.finished_file.path} «{upload.intent.title}»"
-        for upload in plan.uploads
-    ]
+    lines = [_describe_upload(upload) for upload in plan.uploads]
     lines += [
         f"{upload.video_id} ({upload.youtube_id}): YouTube no longer has this upload"
         for upload in plan.missing
@@ -238,6 +244,14 @@ def describe(plan: Plan) -> str:
         counts.append(f"new uploads {len(plan.uploads)}")
     lines.append(", ".join(counts))
     return "\n".join(lines)
+
+
+def _describe_upload(upload: NewUpload) -> str:
+    what = "new upload" if upload.replaces is None else "re-upload"
+    line = f"+ {what} {upload.video_id}: {upload.finished_file.path} «{upload.intent.title}»"
+    if upload.replaces is not None:
+        line += f" (replaces {upload.replaces.youtube_id}: {upload.replaces.reason})"
+    return line
 
 
 def _describe(change: Change) -> str:
