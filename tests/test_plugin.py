@@ -4,10 +4,10 @@ import json
 import re
 from importlib.metadata import version
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import pytest
-
-from youtube_manager.cli import main
+if TYPE_CHECKING:
+    from conftest import Cli
 
 PLUGIN = Path(__file__).parent.parent / "plugin"
 
@@ -24,34 +24,31 @@ def _skill() -> str:
     return (PLUGIN / "skills" / "youtube-manager" / "SKILL.md").read_text(encoding="utf-8")
 
 
-def _help(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
-    capsys.readouterr()
-    with pytest.raises(SystemExit):
-        main([*argv, "--help"])
-    return capsys.readouterr().out
+def _help(cli: Cli, command: str | None = None) -> str:
+    result = cli("--help") if command is None else cli(command, "--help")
+    assert result.exit_code == 0
+    return result.out
 
 
-def _commands(capsys: pytest.CaptureFixture[str]) -> set[str]:
-    listed = re.search(r"\{([a-z,]+)\}", _help(capsys))
+def _commands(cli: Cli) -> set[str]:
+    listed = re.search(r"\{([a-z,]+)\}", _help(cli))
     assert listed is not None
     return set(listed.group(1).split(","))
 
 
-def test_skill_names_only_commands_and_flags_the_cli_has(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    commands = _commands(capsys)
+def test_skill_names_only_commands_and_flags_the_cli_has(cli: Cli) -> None:
+    commands = _commands(cli)
     invocations = re.findall(r"youtube-manager ([a-z]+)([^`\n]*)", _skill())
 
     assert invocations
     for command, rest in invocations:
         assert command in commands, f"no command {command}"
-        usage = _help(capsys, command)
+        usage = _help(cli, command)
         for flag in re.findall(r"--[a-z][a-z-]*", rest):
             assert flag in usage, f"youtube-manager {command} has no {flag}"
 
 
-def test_skill_covers_every_command(capsys: pytest.CaptureFixture[str]) -> None:
+def test_skill_covers_every_command(cli: Cli) -> None:
     named = set(re.findall(r"youtube-manager ([a-z]+)", _skill()))
 
-    assert _commands(capsys) <= named
+    assert _commands(cli) <= named

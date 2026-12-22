@@ -1,0 +1,72 @@
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from conftest import Cli
+    from fake_youtube import FakeYouTube
+
+
+def test_a_usage_error_is_printed_as_json_with_exit_code_2(cli: Cli) -> None:
+    result = cli("new", "--json", "серф", "--no-such-option")
+
+    assert result.exit_code == 2
+    assert result.json() == {
+        "ok": False,
+        "error": "unrecognized arguments: --no-such-option",
+    }
+
+
+def test_a_usage_error_without_json_is_explained_to_people(cli: Cli) -> None:
+    result = cli("new", "серф", "--no-such-option")
+
+    assert result.exit_code == 2
+    assert result.out == ""
+    assert "unrecognized arguments: --no-such-option" in result.err
+
+
+def test_a_missing_plan_file_is_an_error_not_a_traceback(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    result = cli("apply", str(tmp_path / "absent.json"), "--json")
+
+    assert result.exit_code == 1
+    assert result.json() == {
+        "ok": False,
+        "error": f"cannot read the plan file: {tmp_path / 'absent.json'} does not exist",
+    }
+    assert connected.modifying_requests() == []
+
+
+def test_a_missing_client_secrets_file_is_an_error_not_a_traceback(
+    cli: Cli, tmp_path: Path
+) -> None:
+    result = cli(
+        "login", "--client-secrets", str(tmp_path / "absent.json"), "--channel", "UCx", "--json"
+    )
+
+    assert result.exit_code == 1
+    assert result.json() == {
+        "ok": False,
+        "error": f"cannot read the client secrets file: {tmp_path / 'absent.json'} does not exist",
+    }
+
+
+def test_a_refused_request_is_printed_as_json(cli: Cli) -> None:
+    result = cli("status", "--json")
+
+    assert result.exit_code == 1
+    data = result.json()
+    assert isinstance(data, dict)
+    assert data["ok"] is False
+    assert isinstance(data["error"], str)
+
+
+def test_import_refuses_more_than_one_offline_step(cli: Cli, tmp_path: Path) -> None:
+    result = cli("import", "--match", "--timelines", str(tmp_path), "--json")
+
+    assert result.exit_code == 2
+    assert result.json() == {
+        "ok": False,
+        "error": "argument --timelines: not allowed with argument --match",
+    }

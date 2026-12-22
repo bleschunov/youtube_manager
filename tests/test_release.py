@@ -1,10 +1,12 @@
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import formula
-import pytest
 
-from youtube_manager.cli import main
+if TYPE_CHECKING:
+    import pytest
+    from conftest import Cli
 
 ROOT = Path(__file__).parent.parent
 
@@ -15,12 +17,11 @@ def _project_version() -> str:
     return version
 
 
-def test_version_prints_the_installed_release(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exited:
-        main(["--version"])
+def test_version_prints_the_installed_release(cli: Cli) -> None:
+    result = cli("--version")
 
-    assert exited.value.code == 0
-    assert capsys.readouterr().out.strip() == f"youtube-manager {_project_version()}"
+    assert result.exit_code == 0
+    assert result.out.strip() == f"youtube-manager {_project_version()}"
 
 
 LOCK = """
