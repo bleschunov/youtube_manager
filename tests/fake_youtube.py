@@ -174,6 +174,10 @@ class FakeYouTube:
     answers with 503 without taking them; `stall_chunks` is how many of the next chunks YouTube
     answers with 308 without taking them; with `refuse_chunks_for` set, every chunk is refused
     for good with that reason.
+
+    The uploads listing can repeat items, as the real API was seen to do: with
+    `repeat_across_pages` set, each page after the first starts again with that many uploads
+    from the end of the page before.
     """
 
     channels: dict[str, FakeChannel] = field(default_factory=dict)
@@ -194,6 +198,7 @@ class FakeYouTube:
     stall_chunks: int = 0
     refuse_chunks_for: str | None = None
     expire_tokens_at: tuple[str, str] | None = None
+    repeat_across_pages: int = 0
     requests: list[httpx.Request] = field(default_factory=list)
     issued_secrets: list[str] = field(default_factory=list)
     _codes: dict[str, _Grant] = field(default_factory=dict)
@@ -436,7 +441,7 @@ class FakeYouTube:
             "pageInfo": {"totalResults": len(channel.uploads), "resultsPerPage": size},
         }
         if start + size < len(channel.uploads):
-            body["nextPageToken"] = f"page-{start + size}"
+            body["nextPageToken"] = f"page-{start + size - self.repeat_across_pages}"
         return httpx.Response(200, json=body)
 
     def _videos_list(self, request: httpx.Request, channel: FakeChannel | None) -> httpx.Response:

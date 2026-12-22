@@ -60,7 +60,8 @@ def propose(repo: Repository, youtube: YouTube) -> int:
     """
     id_list = _read_list(repo)
     earlier = {entry.youtube_id: entry for entry in id_list.videos} if id_list else {}
-    upload_ids = youtube.upload_ids()
+    # The listing was seen to repeat uploads across pages; each is listed once.
+    upload_ids = list(dict.fromkeys(youtube.upload_ids()))
     taken = set(repo.video_ids()) | {entry.video_id for entry in earlier.values() if entry.video_id}
     new: dict[str, Entry] = {}
     unlisted = [youtube_id for youtube_id in upload_ids if youtube_id not in earlier]

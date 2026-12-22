@@ -325,3 +325,28 @@ def test_import_write_refuses_a_value_a_manifest_cannot_hold(
         "YouTube holds values a manifest cannot: pervyy-serf: default_language:"
     )
     assert not (repo / "videos").exists()
+
+
+def test_import_lists_an_upload_youtube_repeats_across_pages_once(
+    cli: Cli, connected: FakeYouTube, repo: Path
+) -> None:
+    connected.add_video(CHANNEL, "bbbbbbbbb01", title="Ролик один")
+    connected.add_video(CHANNEL, "bbbbbbbbb02", title="Ролик два")
+    connected.add_video(CHANNEL, "bbbbbbbbb03", title="Первый серф")
+    connected.add_video(CHANNEL, "bbbbbbbbb04", title="Первый серф")
+    for n in range(5, 53):
+        connected.add_video(CHANNEL, f"bbbbbbbbb{n:02}", title=f"Ролик {n}")
+    # The last three uploads of the first page, the two named alike among them, come again.
+    connected.repeat_across_pages = 3
+
+    result = cli("import", "--json")
+
+    assert result.json() == {"ok": True, "proposed": 52, "list": ID_LIST}
+    videos = _read_list(repo)
+    assert len({entry["youtube_id"] for entry in videos}) == 52
+    assert [(e["youtube_id"], e["video_id"]) for e in videos[-4:]] == [
+        ("bbbbbbbbb04", "pervyy-serf-2"),
+        ("bbbbbbbbb03", "pervyy-serf"),
+        ("bbbbbbbbb02", "rolik-dva"),
+        ("bbbbbbbbb01", "rolik-odin"),
+    ]
