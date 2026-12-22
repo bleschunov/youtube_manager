@@ -272,3 +272,34 @@ def test_resolve_refuses_an_upload_youtube_no_longer_has_or_one_without_last_app
         1,
         "error: vtoroy-serf has no last applied state, so drift cannot be told; import it again",
     )
+
+
+def test_accepting_one_field_of_a_pair_that_would_break_the_manifest_is_refused(
+    cli: Cli, connected: FakeYouTube
+) -> None:
+    video = upload(connected)
+    video.status |= {"privacyStatus": "private", "publishAt": "2099-03-01T09:00:00Z"}
+    import_channel(cli)
+    description = cli.video_dir("pervyy-serf") / "description.md"
+    before = (cli.read_manifest("pervyy-serf"), description.read_text(encoding="utf-8"))
+    # Unscheduled in Studio: private with no release date.
+    del video.status["publishAt"]
+    video.snippet["description"] = "Новое описание."
+
+    result = cli("resolve", "pervyy-serf", "description", "access", "--accept", "--json")
+
+    assert result.exit_code == 1
+    assert result.json() == {
+        "ok": False,
+        "error": (
+            "pervyy-serf: accepting these fields alone would leave the manifest with problems "
+            "(release_at: a release date makes the video public then; set access to public); "
+            "accept access and release_at together"
+        ),
+    }
+    assert (cli.read_manifest("pervyy-serf"), description.read_text(encoding="utf-8")) == before
+
+    assert cli("resolve", "pervyy-serf", "access", "release_at", "--accept").exit_code == 0
+    manifest = cli.read_manifest("pervyy-serf")
+    assert (manifest["access"], manifest["release_at"]) == ("private", None)
+    assert cli("check").exit_code == 0

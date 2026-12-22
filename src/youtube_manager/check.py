@@ -82,6 +82,20 @@ def _check_video(repo: Repository, video: str, parsed: Manifest, known: _Known) 
     return problems
 
 
+def changed_manifest_problems(
+    repo: Repository, manifest: Manifest, description_text: str
+) -> list[Problem]:
+    """Return the problems of a manifest about to be written with the given description text.
+
+    Origins are not checked: they refer beyond the manifest and a change of fields keeps them.
+    """
+    video = manifest.video_id
+    rules = [rule for rule in RULES if rule is not _text_files]
+    problems = [problem for rule in rules for problem in rule(repo, video, manifest)]
+    problems += _description(video, manifest, description_text)
+    return sorted(problems)
+
+
 def _check_files(media: MediaStore, video: str, parsed: Manifest, report: Report) -> None:
     files = {f"covers.{index}": cover for index, cover in enumerate(parsed.covers)}
     if parsed.finished_file is not None:
@@ -174,7 +188,10 @@ def _text_files(repo: Repository, video: str, manifest: Manifest) -> Iterator[Pr
     if not path.is_file():
         yield Problem(video, "description_file", "file does not exist")
         return
-    text = path.read_text(encoding="utf-8")
+    yield from _description(video, manifest, path.read_text(encoding="utf-8"))
+
+
+def _description(video: str, manifest: Manifest, text: str) -> Iterator[Problem]:
     yield from _youtube_text(
         video, "description_file", description.render(text, manifest.chapters), MAX_DESCRIPTION
     )

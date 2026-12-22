@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from youtube_manager import description, last_applied, manifest as manifest_schema, planner
+from youtube_manager.check import changed_manifest_problems
 from youtube_manager.errors import UserError
 
 if TYPE_CHECKING:
@@ -20,6 +21,9 @@ if TYPE_CHECKING:
     from youtube_manager.store import Repository
 
 type How = Literal["accept", "restore"]
+
+# Fields that check judges together, so accepting one alone may leave a broken manifest.
+PAIRS = (("access", "release_at"),)
 
 
 @dataclass
@@ -79,10 +83,12 @@ def _drifted(channel_id: str, state: VideoState, now: datetime) -> dict[str, obj
 
 
 def _accept(repo: Repository, video_id: str, observed: dict[str, object]) -> None:
+    """Write YouTube's values into the manifest, refusing before writing if check would fail."""
     manifest = manifest_schema.parse(video_id, repo.read_manifest_text(video_id))
     if isinstance(manifest, list):  # pragma: no cover - states are gathered only after check
         raise UserError("; ".join(str(problem) for problem in manifest))
     data = manifest_schema.dump(manifest)
+    text = repo.text_file(video_id, manifest.description_file).read_text(encoding="utf-8")
     for name, value in observed.items():
         if name == "title":
             titles = list(manifest.titles)
@@ -90,11 +96,23 @@ def _accept(repo: Repository, video_id: str, observed: dict[str, object]) -> Non
             data["titles"] = titles
         elif name == "description":
             text, chapters = description.unrender(str(value))
-            repo.write_text(video_id, manifest.description_file, text)
             data["chapters"] = [chapter.model_dump() for chapter in chapters]
         else:
             data[name] = value
     updated = manifest_schema.validate(video_id, data)
     if isinstance(updated, list):  # pragma: no cover - YouTube's values fit the schema
         raise UserError("; ".join(str(problem) for problem in updated))
+    problems = changed_manifest_problems(repo, updated, text)
+    if problems:
+        found = "; ".join(f"{problem.field}: {problem.problem}" for problem in problems)
+        msg = (
+            f"{video_id}: accepting these fields alone would leave the manifest with problems "
+            f"({found})"
+        )
+        pairs = [pair for pair in PAIRS if len(set(pair) & observed.keys()) == 1]
+        if pairs:
+            msg += "; " + "; ".join(f"accept {a} and {b} together" for a, b in pairs)
+        raise UserError(msg)
+    if "description" in observed:
+        repo.write_text(video_id, manifest.description_file, text)
     repo.write_manifest(updated)
