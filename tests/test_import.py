@@ -1,9 +1,6 @@
 import json
 from typing import TYPE_CHECKING
 
-import pytest
-from fake_youtube import CLIENT_ID, CLIENT_SECRET
-
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -12,18 +9,6 @@ if TYPE_CHECKING:
 
 CHANNEL = "UCfakechannel0000000001"
 ID_LIST = "import/video-ids.json"
-
-
-@pytest.fixture
-def connected(youtube: FakeYouTube, repo: Path, monkeypatch: pytest.MonkeyPatch) -> FakeYouTube:
-    youtube.add_channel(CHANNEL, "Серф")
-    (repo / "channel.json").write_text(
-        json.dumps({"format_version": 1, "channel_id": CHANNEL}), encoding="utf-8"
-    )
-    monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_ID", CLIENT_ID)
-    monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_SECRET", CLIENT_SECRET)
-    monkeypatch.setenv("YOUTUBE_MANAGER_REFRESH_TOKEN", youtube.grant_refresh_token(CHANNEL))
-    return youtube
 
 
 def _read_list(repo: Path) -> list[dict[str, str | None]]:
