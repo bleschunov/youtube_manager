@@ -26,7 +26,8 @@ def gather(repo: Repository, youtube: YouTube) -> list[VideoState]:
         manifest = manifest_schema.parse(video_id, repo.read_manifest_text(video_id))
         if isinstance(manifest, list) or manifest.upload is None:
             continue
-        known[manifest.upload.youtube_id] = (video_id, _intent(repo, manifest), manifest.test)
+        intent = managed.intent(repo, manifest)
+        known[manifest.upload.youtube_id] = (video_id, intent, manifest.test)
     observed = {video.youtube_id: video for video in youtube.videos(list(known))}
     states: list[VideoState] = []
     for youtube_id, (video_id, intent, test) in known.items():
@@ -75,7 +76,7 @@ def new_uploads(repo: Repository, reuploads: dict[str, str] | None = None) -> li
             NewUpload(
                 video_id=video_id,
                 finished_file=manifest.finished_file,
-                intent=_intent(repo, manifest),
+                intent=managed.intent(repo, manifest),
                 replaces=replaces,
             )
         )
@@ -92,16 +93,6 @@ def _replaced(
         msg = f"{manifest.video_id}: there is no upload to replace; plan it as a new upload"
         raise UserError(msg)
     return manifest_schema.PreviousUpload(**manifest.upload.model_dump(), reason=reason)
-
-
-def _intent(repo: Repository, manifest: manifest_schema.Manifest) -> managed.ManagedFields:
-    video_id = manifest.video_id
-    text = repo.text_file(video_id, manifest.description_file).read_text(encoding="utf-8")
-    captions = {
-        track.language: managed.checksum(repo.text_file(video_id, track.file).read_bytes())
-        for track in manifest.captions
-    }
-    return managed.intent(manifest, text, captions)
 
 
 def _fields(state: last_applied.LastApplied) -> managed.ManagedFields:

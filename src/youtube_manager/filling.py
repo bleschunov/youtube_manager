@@ -206,7 +206,7 @@ def _fill_from(
         return manifest
     filled = manifest.model_copy(update=update)
     repo.write_manifest(filled)
-    _record_applied(repo, filled)
+    _record_applied(repo, filled, update)
     result.filled += [
         Fill(manifest.video_id, name, record.source) for name in update if name != "active_cover"
     ]
@@ -253,21 +253,25 @@ def _finished_from_takeout(
     return filled
 
 
-def _record_applied(repo: Repository, manifest: manifest_schema.Manifest) -> None:
-    """Record filled covers and captions as applied: they are what the upload went out with.
+def _record_applied(
+    repo: Repository, manifest: manifest_schema.Manifest, update: dict[str, object]
+) -> None:
+    """Record the covers and captions this fill wrote as applied: the upload went out with them.
 
     YouTube does not return either, so without this the plan after import would upload them.
+    Covers and captions already in the manifest are left as they were: they may not be applied.
     """
     state = last_applied.read(repo, manifest.video_id)
     if state is None:
         return
-    cover = None if manifest.active_cover is None else manifest.covers[manifest.active_cover]
-    captions = {
-        track.language: managed.checksum(repo.text_file(manifest.video_id, track.file).read_bytes())
-        for track in manifest.captions
-    }
-    applied = {"cover": cover.sha256 if cover else state.cover, "captions": captions}
-    last_applied.write(repo, manifest.video_id, state.model_copy(update=applied))
+    cover, captions = managed.covers_and_captions(repo, manifest)
+    applied: dict[str, object] = {}
+    if "covers" in update:
+        applied["cover"] = cover
+    if "captions" in update:
+        applied["captions"] = captions
+    if applied:
+        last_applied.write(repo, manifest.video_id, state.model_copy(update=applied))
 
 
 def _copy_captions(

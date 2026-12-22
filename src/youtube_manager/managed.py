@@ -15,6 +15,7 @@ from youtube_manager.manifest import IsoDateTime
 
 if TYPE_CHECKING:
     from youtube_manager.manifest import Manifest
+    from youtube_manager.store import Repository
 
 
 class ObservableFields(BaseModel):
@@ -57,16 +58,23 @@ def checksum(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def intent(manifest: Manifest, description_text: str, captions: dict[str, str]) -> ManagedFields:
-    """Return what a manifest says YouTube should hold.
-
-    Its description file is given as text and its captions as the checksum of each language's
-    file.
-    """
+def covers_and_captions(repo: Repository, manifest: Manifest) -> tuple[str | None, dict[str, str]]:
+    """Return the checksum of a manifest's active cover and of each language's captions file."""
     cover = None if manifest.active_cover is None else manifest.covers[manifest.active_cover]
+    captions = {
+        track.language: checksum(repo.text_file(manifest.video_id, track.file).read_bytes())
+        for track in manifest.captions
+    }
+    return (None if cover is None else cover.sha256), captions
+
+
+def intent(repo: Repository, manifest: Manifest) -> ManagedFields:
+    """Return what a manifest says YouTube should hold, its texts read from the repository."""
+    text = repo.text_file(manifest.video_id, manifest.description_file).read_text(encoding="utf-8")
+    cover, captions = covers_and_captions(repo, manifest)
     return ManagedFields(
         title=manifest.titles[manifest.active_title],
-        description=description.render(description_text, manifest.chapters),
+        description=description.render(text, manifest.chapters),
         tags=manifest.tags,
         category_id=manifest.category_id,
         default_language=manifest.default_language,
@@ -76,6 +84,6 @@ def intent(manifest: Manifest, description_text: str, captions: dict[str, str]) 
         license=manifest.license,
         embeddable=manifest.embeddable,
         made_for_kids=manifest.made_for_kids,
-        cover=None if cover is None else cover.sha256,
+        cover=cover,
         captions=captions,
     )

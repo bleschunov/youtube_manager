@@ -296,3 +296,26 @@ def test_a_captions_track_youtube_refuses_to_delete_stays_pending(
     assert "failed pervyy-serf: YouTube answered 400 forbidden" in result.err
     assert len(connected.captions) == 1
     assert _changes(cli) == [("pervyy-serf", "captions", "pending")]
+
+
+def test_fill_records_only_what_it_filled_so_hand_added_captions_and_covers_stay_pending(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    upload(connected)
+    import_channel(cli)
+    media = tmp_path / "media"
+    cover = _cover(media, "one.jpg", COVER)
+    edit(cli, "pervyy-serf", covers=[cover], captions=[_captions(cli, "ru", SRT)], active_cover=0)
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "receipt.json").write_text(
+        '{"youtube_id": "aaaaaaaaaa1", "old_name": "серф 2019"}', encoding="utf-8"
+    )
+
+    assert cli("import", "--fill", "--metadata", str(old)).exit_code == 0
+
+    assert cli.read_manifest("pervyy-serf")["old_name"] == "серф 2019"
+    assert _changes(cli) == [
+        ("pervyy-serf", "cover", "pending"),
+        ("pervyy-serf", "captions", "pending"),
+    ]
