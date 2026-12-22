@@ -156,7 +156,8 @@ def test_check_reports_an_uploaded_video_without_audio_language(cli: Cli) -> Non
             "video": "pervyy-serf",
             "field": "default_audio_language",
             "problem": (
-                "must be set for an uploaded video; YouTube sets en-US when an update leaves it out"
+                "must be set for a video to upload or uploaded; "
+                "YouTube sets en-US when an update leaves it out"
             ),
         }
     ]

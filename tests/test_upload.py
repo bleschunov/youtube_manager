@@ -488,12 +488,34 @@ def test_an_upload_youtube_refuses_for_good_is_not_retried(
     assert cli.read_manifest("pervyy-serf")["upload"] is None
 
 
-def test_a_new_video_without_languages_is_uploaded_without_them(
+def test_a_new_video_without_audio_language_is_not_planned_for_upload_until_it_is_set(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
     ready_to_upload(cli, media)
-    edit(cli, "pervyy-serf", default_language=None, default_audio_language=None)
+    edit(cli, "pervyy-serf", default_audio_language=None)
+
+    checked = cli("check")
+    refused = cli("plan")
+
+    assert checked.exit_code == refused.exit_code == 1
+    assert (
+        "pervyy-serf: default_audio_language: must be set for a video to upload or uploaded"
+        in checked.out + checked.err
+    )
+    assert "fix what `youtube-manager check` reports first" in refused.err
+    assert connected.modifying_requests() == []
+
+    edit(cli, "pervyy-serf", default_audio_language="ru")
+    assert [u["video_id"] for u in _plan_data(cli)["uploads"]] == ["pervyy-serf"]
+
+
+def test_a_new_video_without_a_default_language_is_uploaded_without_one(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    edit(cli, "pervyy-serf", default_language=None)
 
     result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
@@ -501,7 +523,7 @@ def test_a_new_video_without_languages_is_uploaded_without_them(
     [insert] = [r for r in connected.requests if r.method == "POST" and "uploadType" in str(r.url)]
     snippet = json.loads(insert.content)["snippet"]
     assert "defaultLanguage" not in snippet
-    assert "defaultAudioLanguage" not in snippet
+    assert snippet["defaultAudioLanguage"] == "ru"
 
 
 def test_an_upload_session_file_that_is_not_apply_s_is_refused(

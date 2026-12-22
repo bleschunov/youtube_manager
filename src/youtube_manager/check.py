@@ -301,10 +301,13 @@ def _uploads(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Prob
 
 
 def _audio_language(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Problem]:
-    # Apply refuses too, but check says so before a plan is made.
-    if manifest.upload is not None and manifest.default_audio_language is None:
+    # Apply refuses too, but check says so before a plan is made. A video to upload needs it
+    # as well: uploaded without it, the video could never be updated.
+    to_upload = manifest.upload is None and manifest.finished_file is not None
+    if (manifest.upload is not None or to_upload) and manifest.default_audio_language is None:
         problem = (
-            "must be set for an uploaded video; YouTube sets en-US when an update leaves it out"
+            "must be set for a video to upload or uploaded; "
+            "YouTube sets en-US when an update leaves it out"
         )
         yield Problem(video, "default_audio_language", problem)
 

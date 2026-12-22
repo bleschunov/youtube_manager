@@ -66,6 +66,8 @@ def test_a_file_named_after_the_title_fills_in_the_finished_file(cli: Cli, media
         "sha256": sha256,
     }
     assert "finished_file" not in cli.read_manifest("volna")
+    manifest = cli.read_manifest("pervyy-serf")
+    cli.write_manifest("pervyy-serf", manifest | {"default_audio_language": "ru"})
     assert cli("check", "--media-root", str(media)).exit_code == 0
 
 

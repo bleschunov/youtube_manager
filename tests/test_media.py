@@ -26,6 +26,7 @@ def _video_with_finished_file(cli: Cli, path: str, sha256: str) -> None:
     cli("new", "первый", "серф")
     manifest = cli.read_manifest(VIDEO)
     manifest["finished_file"] = {"path": path, "sha256": sha256}
+    manifest["default_audio_language"] = "ru"
     cli.write_manifest(VIDEO, manifest)
 
 

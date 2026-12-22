@@ -96,8 +96,8 @@ def test_a_video_without_audio_language_is_reported_before_a_plan_as_youtube_wou
                 "video": "pervyy-serf",
                 "field": "default_audio_language",
                 "problem": (
-                    "must be set for an uploaded video; YouTube sets en-US when an update "
-                    "leaves it out"
+                    "must be set for a video to upload or uploaded; YouTube sets en-US when an "
+                    "update leaves it out"
                 ),
             }
         ],
