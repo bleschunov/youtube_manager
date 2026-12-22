@@ -1,7 +1,7 @@
 import hashlib
 from typing import TYPE_CHECKING, cast
 
-from test_upload import CHANNEL, FILM, _new_video
+from conftest import CHANNEL, FILM, ready_to_upload
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -16,7 +16,7 @@ REASON = "перемонтировал начало"
 def _uploaded(cli: Cli, youtube: FakeYouTube, tmp_path: Path) -> str:
     """Upload pervyy-serf, then give it a recut finished file; return the first YouTube ID."""
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     saved = tmp_path / "first.json"
     assert cli("plan", "--out", str(saved)).exit_code == 0
     assert cli("apply", str(saved), "--yes", "--media-root", str(media)).exit_code == 0
@@ -89,7 +89,7 @@ def test_a_reupload_needs_an_explicit_yes_like_a_new_upload(
 def test_a_reupload_is_refused_without_a_reason_or_an_upload_to_replace(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    _new_video(cli, tmp_path / "media")
+    ready_to_upload(cli, tmp_path / "media")
 
     no_reason = cli("plan", "--reupload", "pervyy-serf")
     no_upload = cli("plan", "--reupload", "pervyy-serf", "--reason", REASON)

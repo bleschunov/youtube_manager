@@ -1,5 +1,6 @@
 """Test harness: run CLI commands against a temporary data repository and a fake YouTube."""
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, override
@@ -15,7 +16,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from fake_youtube import FakeVideo
+
 CHANNEL = "UCfakechannel0000000001"
+FILM = b"\x00\x00\x00\x18ftypmp42 the finished film" * 40
 
 type JSON = dict[str, object] | list[object] | str | int | float | bool | None
 
@@ -129,3 +133,56 @@ def connected(youtube: FakeYouTube, repo: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_SECRET", CLIENT_SECRET)
     monkeypatch.setenv("YOUTUBE_MANAGER_REFRESH_TOKEN", youtube.grant_refresh_token(CHANNEL))
     return youtube
+
+
+@pytest.fixture(autouse=True)
+def no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
+
+
+def upload(
+    youtube: FakeYouTube, youtube_id: str = "aaaaaaaaaa1", title: str = "Первый серф"
+) -> FakeVideo:
+    """Put a video in Russian on the channel."""
+    video = youtube.add_video(CHANNEL, youtube_id, title=title)
+    video.snippet |= {"defaultLanguage": "ru", "defaultAudioLanguage": "ru"}
+    return video
+
+
+def import_channel(cli: Cli) -> None:
+    """Import every upload of the channel with the proposed video IDs."""
+    assert cli("import").exit_code == 0
+    assert cli("import", "--write").exit_code == 0
+
+
+def edit(cli: Cli, video_id: str, **fields: object) -> None:
+    manifest = cli.read_manifest(video_id)
+    manifest |= fields
+    cli.write_manifest(video_id, manifest)
+
+
+def save_plan(cli: Cli, tmp_path: Path) -> str:
+    """Save a plan for apply and return its path."""
+    saved = tmp_path / "plan.json"
+    assert cli("plan", "--out", str(saved)).exit_code == 0
+    return str(saved)
+
+
+def ready_to_upload(cli: Cli, media: Path, content: bytes = FILM) -> None:
+    """Create pervyy-serf with a finished file on the drive and no upload."""
+    assert cli("new", "Первый", "серф", "--title", "Мой первый серф").exit_code == 0
+    path = media / "finished" / "pervyy-serf.mp4"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    edit(
+        cli,
+        "pervyy-serf",
+        finished_file={
+            "path": "finished/pervyy-serf.mp4",
+            "sha256": hashlib.sha256(content).hexdigest(),
+        },
+        default_language="ru",
+        default_audio_language="ru",
+        tags=["серф"],
+    )
+    cli.video_dir("pervyy-serf").joinpath("description.md").write_text("Едем на океан.")

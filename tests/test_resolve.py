@@ -1,24 +1,13 @@
 import json
 from typing import TYPE_CHECKING, cast
 
+from conftest import CHANNEL, import_channel, upload
+
 if TYPE_CHECKING:
     from pathlib import Path
 
     from conftest import Cli
     from fake_youtube import FakeVideo, FakeYouTube
-
-CHANNEL = "UCfakechannel0000000001"
-
-
-def _upload(youtube: FakeYouTube, title: str = "Первый серф") -> FakeVideo:
-    video = youtube.add_video(CHANNEL, "aaaaaaaaaa1", title=title)
-    video.snippet |= {"defaultLanguage": "ru", "defaultAudioLanguage": "ru"}
-    return video
-
-
-def _import(cli: Cli) -> None:
-    assert cli("import").exit_code == 0
-    assert cli("import", "--write").exit_code == 0
 
 
 def _changes(cli: Cli) -> list[tuple[str, str]]:
@@ -41,8 +30,8 @@ def _last_applied(cli: Cli) -> dict[str, object]:
 def test_accepting_a_drifted_title_keeps_the_studio_edit_in_the_manifest(
     cli: Cli, connected: FakeYouTube
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     video.snippet["title"] = "Серф в Португалии"
 
     result = cli("resolve", "pervyy-serf", "title", "--accept", "--json")
@@ -63,8 +52,8 @@ def test_accepting_a_drifted_title_keeps_the_studio_edit_in_the_manifest(
 def test_restoring_a_drifted_title_makes_it_a_pending_change_that_apply_carries_out(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     video.snippet["title"] = "Серф в Португалии"
 
     result = cli("resolve", "pervyy-serf", "--restore")
@@ -90,7 +79,7 @@ CHAPTERS = [
 
 def _with_chapters(cli: Cli, video: FakeVideo, tmp_path: Path) -> None:
     """Import the video, then give it chapters and apply them, as a channel manager would."""
-    _import(cli)
+    import_channel(cli)
     manifest = cli.read_manifest("pervyy-serf")
     manifest["chapters"] = CHAPTERS
     cli.write_manifest("pervyy-serf", manifest)
@@ -107,7 +96,7 @@ def _with_chapters(cli: Cli, video: FakeVideo, tmp_path: Path) -> None:
 def test_accepting_a_drifted_description_writes_its_text_and_keeps_the_chapters_in_place(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
+    video = upload(connected)
     _with_chapters(cli, video, tmp_path)
     video.snippet["description"] = (
         "Едем на океан в Португалию.\n\n00:00 Сборы\n01:30 Дорога\n05:00 Волны\n\nПодписывайтесь!"
@@ -128,7 +117,7 @@ def test_accepting_a_drifted_description_writes_its_text_and_keeps_the_chapters_
 def test_accepting_chapters_edited_in_studio_updates_the_manifests_chapters(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
+    video = upload(connected)
     _with_chapters(cli, video, tmp_path)
     video.snippet["description"] = (
         "Едем на океан.\n\n0:00 Сборы\n1:30 Дорога\n4:40 Первые волны\n7:00 Обед\n\nПодписывайтесь!"
@@ -153,7 +142,7 @@ def test_accepting_chapters_edited_in_studio_updates_the_manifests_chapters(
 def test_accepting_a_description_whose_chapters_were_removed_drops_the_chapters(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
+    video = upload(connected)
     _with_chapters(cli, video, tmp_path)
     # Two timestamps are not chapters to YouTube, so they stay text.
     video.snippet["description"] = "Едем на океан.\n\n00:00 Сборы\n01:30 Дорога"
@@ -170,8 +159,8 @@ def test_accepting_a_description_whose_chapters_were_removed_drops_the_chapters(
 def test_accepting_takes_youtubes_side_of_a_conflict_and_status_fields_too(
     cli: Cli, connected: FakeYouTube
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     manifest = cli.read_manifest("pervyy-serf")
     manifest["tags"] = ["серф"]
     cli.write_manifest("pervyy-serf", manifest)
@@ -203,8 +192,8 @@ def test_accepting_takes_youtubes_side_of_a_conflict_and_status_fields_too(
 def test_restoring_a_conflict_sends_the_manifests_side(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     manifest = cli.read_manifest("pervyy-serf")
     manifest["tags"] = ["серф"]
     cli.write_manifest("pervyy-serf", manifest)
@@ -223,8 +212,8 @@ def test_restoring_a_conflict_sends_the_manifests_side(
 def test_resolve_refuses_fields_that_have_not_drifted_and_changes_nothing(
     cli: Cli, connected: FakeYouTube
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     manifest = cli.read_manifest("pervyy-serf")
     manifest["tags"] = ["серф"]
     cli.write_manifest("pervyy-serf", manifest)
@@ -246,8 +235,8 @@ def test_resolve_refuses_fields_that_have_not_drifted_and_changes_nothing(
 def test_resolve_refuses_a_video_without_drift_or_without_an_upload(
     cli: Cli, connected: FakeYouTube
 ) -> None:
-    _upload(connected)
-    _import(cli)
+    upload(connected)
+    import_channel(cli)
     assert cli("new", "Ещё", "не", "загружено").exit_code == 0
 
     in_step = cli("resolve", "pervyy-serf", "--accept")
@@ -265,9 +254,9 @@ def test_resolve_refuses_a_video_without_drift_or_without_an_upload(
 def test_resolve_refuses_an_upload_youtube_no_longer_has_or_one_without_last_applied_state(
     cli: Cli, connected: FakeYouTube
 ) -> None:
-    video = _upload(connected)
+    video = upload(connected)
     connected.add_video(CHANNEL, "aaaaaaaaaa2", title="Второй серф")
-    _import(cli)
+    import_channel(cli)
     video.snippet["title"] = "Серф в Португалии"
     del connected.videos["aaaaaaaaaa1"]
     (cli.video_dir("vtoroy-serf") / "last_applied.json").unlink()

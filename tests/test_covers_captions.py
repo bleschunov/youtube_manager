@@ -2,31 +2,15 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, TypedDict, cast
 
+from conftest import edit, import_channel, save_plan, upload
+
 if TYPE_CHECKING:
     from pathlib import Path
 
     from conftest import Cli
-    from fake_youtube import FakeVideo, FakeYouTube
+    from fake_youtube import FakeYouTube
 
-CHANNEL = "UCfakechannel0000000001"
 COVER = b"\xff\xd8\xff cover one"
-
-
-def _upload(youtube: FakeYouTube, youtube_id: str = "aaaaaaaaaa1") -> FakeVideo:
-    video = youtube.add_video(CHANNEL, youtube_id, title="Первый серф")
-    video.snippet |= {"defaultLanguage": "ru", "defaultAudioLanguage": "ru"}
-    return video
-
-
-def _import(cli: Cli) -> None:
-    assert cli("import").exit_code == 0
-    assert cli("import", "--write").exit_code == 0
-
-
-def _edit(cli: Cli, video_id: str, **fields: object) -> None:
-    manifest = cli.read_manifest(video_id)
-    manifest |= fields
-    cli.write_manifest(video_id, manifest)
 
 
 def _cover(media: Path, name: str, content: bytes) -> dict[str, str]:
@@ -34,12 +18,6 @@ def _cover(media: Path, name: str, content: bytes) -> dict[str, str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
     return {"path": f"covers/{name}", "sha256": hashlib.sha256(content).hexdigest()}
-
-
-def _plan(cli: Cli, tmp_path: Path) -> str:
-    saved = tmp_path / "plan.json"
-    assert cli("plan", "--out", str(saved)).exit_code == 0
-    return str(saved)
 
 
 class _Change(TypedDict):
@@ -65,13 +43,13 @@ def _changes(cli: Cli) -> list[tuple[str, str, str]]:
 def test_a_new_active_cover_is_uploaded_from_the_media_drive_and_then_the_plan_is_empty(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     media = tmp_path / "media"
-    _edit(cli, "pervyy-serf", covers=[_cover(media, "one.jpg", COVER)], active_cover=0)
+    edit(cli, "pervyy-serf", covers=[_cover(media, "one.jpg", COVER)], active_cover=0)
     assert _changes(cli) == [("pervyy-serf", "cover", "pending")]
 
-    result = cli("apply", _plan(cli, tmp_path), "--media-root", str(media), "--json")
+    result = cli("apply", save_plan(cli, tmp_path), "--media-root", str(media), "--json")
 
     assert result.json() == {
         "ok": True,
@@ -86,12 +64,12 @@ def test_a_new_active_cover_is_uploaded_from_the_media_drive_and_then_the_plan_i
 def test_a_cover_step_that_fails_without_the_drive_stays_in_the_next_plan(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     cover = _cover(tmp_path / "media", "one.jpg", COVER)
-    _edit(cli, "pervyy-serf", titles=["Мой первый серф"], covers=[cover], active_cover=0)
+    edit(cli, "pervyy-serf", titles=["Мой первый серф"], covers=[cover], active_cover=0)
 
-    result = cli("apply", _plan(cli, tmp_path), "--json")
+    result = cli("apply", save_plan(cli, tmp_path), "--json")
 
     assert result.exit_code == 1
     assert result.json() == {
@@ -113,13 +91,13 @@ def test_a_cover_step_that_fails_without_the_drive_stays_in_the_next_plan(
 def test_a_cover_that_differs_from_its_checksum_is_not_uploaded(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     media = tmp_path / "media"
-    _edit(cli, "pervyy-serf", covers=[_cover(media, "one.jpg", COVER)], active_cover=0)
+    edit(cli, "pervyy-serf", covers=[_cover(media, "one.jpg", COVER)], active_cover=0)
     (media / "covers" / "one.jpg").write_bytes(b"altered")
 
-    result = cli("apply", _plan(cli, tmp_path), "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--media-root", str(media))
 
     assert result.exit_code == 1
     assert "failed pervyy-serf: cover covers/one.jpg: checksum mismatch" in result.err
@@ -130,11 +108,11 @@ def test_a_cover_that_differs_from_its_checksum_is_not_uploaded(
 def test_a_running_test_leaves_title_and_cover_alone(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     media = tmp_path / "media"
     covers = [_cover(media, "one.jpg", COVER), _cover(media, "two.jpg", b"cover two")]
-    _edit(
+    edit(
         cli,
         "pervyy-serf",
         titles=["Первый серф", "Мой первый серф"],
@@ -148,14 +126,14 @@ def test_a_running_test_leaves_title_and_cover_alone(
     video.snippet["title"] = "Мой первый серф?"
     assert _changes(cli) == [("pervyy-serf", "tags", "pending")]
 
-    assert cli("apply", _plan(cli, tmp_path), "--media-root", str(media)).exit_code == 0
+    assert cli("apply", save_plan(cli, tmp_path), "--media-root", str(media)).exit_code == 0
 
     assert (video.snippet["title"], video.snippet["tags"]) == ("Мой первый серф?", ["серф"])
     assert video.thumbnail is None
     sent = connected.modifying_requests()
     assert [(r.method, r.url.path) for r in sent] == [("PUT", "/youtube/v3/videos")]
     assert json.loads(sent[0].content)["snippet"]["title"] == "Мой первый серф?"
-    _edit(cli, "pervyy-serf", test=False)
+    edit(cli, "pervyy-serf", test=False)
     assert _changes(cli) == [
         ("pervyy-serf", "title", "conflict"),
         ("pervyy-serf", "cover", "pending"),
@@ -165,13 +143,13 @@ def test_a_running_test_leaves_title_and_cover_alone(
 def test_removing_every_cover_plans_nothing_as_youtube_keeps_the_last_one(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    _upload(connected)
-    _import(cli)
+    upload(connected)
+    import_channel(cli)
     media = tmp_path / "media"
-    _edit(cli, "pervyy-serf", covers=[_cover(media, "one.jpg", COVER)], active_cover=0)
-    assert cli("apply", _plan(cli, tmp_path), "--media-root", str(media)).exit_code == 0
+    edit(cli, "pervyy-serf", covers=[_cover(media, "one.jpg", COVER)], active_cover=0)
+    assert cli("apply", save_plan(cli, tmp_path), "--media-root", str(media)).exit_code == 0
 
-    _edit(cli, "pervyy-serf", covers=[], active_cover=None)
+    edit(cli, "pervyy-serf", covers=[], active_cover=None)
 
     assert _changes(cli) == []
 
@@ -188,20 +166,20 @@ def _captions(cli: Cli, language: str, text: str) -> dict[str, str]:
 def test_captions_are_inserted_then_updated_in_place_and_removed(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    _upload(connected)
-    _import(cli)
-    _edit(cli, "pervyy-serf", captions=[_captions(cli, "ru", SRT)])
+    upload(connected)
+    import_channel(cli)
+    edit(cli, "pervyy-serf", captions=[_captions(cli, "ru", SRT)])
     assert _changes(cli) == [("pervyy-serf", "captions", "pending")]
 
-    assert cli("apply", _plan(cli, tmp_path)).exit_code == 0
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
 
     [track] = connected.captions.values()
     assert (track.youtube_id, track.language, track.content) == ("aaaaaaaaaa1", "ru", SRT.encode())
     assert _changes(cli) == []
 
     _captions(cli, "ru", SRT.replace("Привет", "Здравствуй"))
-    _edit(cli, "pervyy-serf", captions=[_captions(cli, "en", SRT.replace("Привет", "Hello"))])
-    _edit(
+    edit(cli, "pervyy-serf", captions=[_captions(cli, "en", SRT.replace("Привет", "Hello"))])
+    edit(
         cli,
         "pervyy-serf",
         captions=[
@@ -209,7 +187,7 @@ def test_captions_are_inserted_then_updated_in_place_and_removed(
             {"language": "en", "file": "captions.en.srt"},
         ],
     )
-    assert cli("apply", _plan(cli, tmp_path)).exit_code == 0
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
 
     assert {c.language: c.content.decode() for c in connected.captions.values()} == {
         "ru": SRT.replace("Привет", "Здравствуй"),
@@ -218,8 +196,8 @@ def test_captions_are_inserted_then_updated_in_place_and_removed(
     assert connected.captions[track.caption_id].language == "ru"
     assert _changes(cli) == []
 
-    _edit(cli, "pervyy-serf", captions=[{"language": "en", "file": "captions.en.srt"}])
-    assert cli("apply", _plan(cli, tmp_path)).exit_code == 0
+    edit(cli, "pervyy-serf", captions=[{"language": "en", "file": "captions.en.srt"}])
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
 
     assert [c.language for c in connected.captions.values()] == ["en"]
     assert _changes(cli) == []
@@ -228,27 +206,27 @@ def test_captions_are_inserted_then_updated_in_place_and_removed(
 def test_a_failed_captions_step_stays_in_the_next_plan(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    _upload(connected)
-    _import(cli)
-    _edit(cli, "pervyy-serf", tags=["серф"], captions=[_captions(cli, "ru", SRT)])
+    upload(connected)
+    import_channel(cli)
+    edit(cli, "pervyy-serf", tags=["серф"], captions=[_captions(cli, "ru", SRT)])
     connected.refuse_captions["aaaaaaaaaa1"] = "invalidMetadata"
 
-    result = cli("apply", _plan(cli, tmp_path))
+    result = cli("apply", save_plan(cli, tmp_path))
 
     assert result.exit_code == 1
     assert "failed pervyy-serf: YouTube answered 400 invalidMetadata" in result.err
     assert connected.captions == {}
     assert _changes(cli) == [("pervyy-serf", "captions", "pending")]
     del connected.refuse_captions["aaaaaaaaaa1"]
-    assert cli("apply", _plan(cli, tmp_path)).exit_code == 0
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
     assert _changes(cli) == []
 
 
 def test_covers_and_captions_filled_by_import_count_as_applied(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    _upload(connected)
-    _import(cli)
+    upload(connected)
+    import_channel(cli)
     media = tmp_path / "media"
     receipt = media / "finished" / "receipt.json"
     receipt.parent.mkdir(parents=True)
@@ -267,12 +245,12 @@ def test_covers_and_captions_filled_by_import_count_as_applied(
 def test_cover_and_captions_never_drift_so_resolve_refuses_them(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    video = _upload(connected)
-    _import(cli)
+    video = upload(connected)
+    import_channel(cli)
     media = tmp_path / "media"
     cover = _cover(media, "one.jpg", COVER)
-    _edit(cli, "pervyy-serf", covers=[cover], captions=[_captions(cli, "ru", SRT)], active_cover=0)
-    assert cli("apply", _plan(cli, tmp_path), "--media-root", str(media)).exit_code == 0
+    edit(cli, "pervyy-serf", covers=[cover], captions=[_captions(cli, "ru", SRT)], active_cover=0)
+    assert cli("apply", save_plan(cli, tmp_path), "--media-root", str(media)).exit_code == 0
     video.snippet["title"] = "Правка в Studio"
     video.thumbnail = b"set in Studio"
     connected.captions.clear()

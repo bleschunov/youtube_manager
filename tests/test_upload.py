@@ -1,40 +1,19 @@
 import hashlib
 from typing import TYPE_CHECKING, cast
 
+from conftest import CHANNEL, FILM, ready_to_upload, save_plan
+
 if TYPE_CHECKING:
     from pathlib import Path
 
     from conftest import Cli
     from fake_youtube import FakeYouTube
 
-CHANNEL = "UCfakechannel0000000001"
-FILM = b"\x00\x00\x00\x18ftypmp42 the finished film" * 40
-
-
-def _new_video(cli: Cli, media: Path, content: bytes = FILM) -> None:
-    """Create pervyy-serf with a finished file on the drive and no upload."""
-    assert cli("new", "Первый", "серф", "--title", "Мой первый серф").exit_code == 0
-    path = media / "finished" / "pervyy-serf.mp4"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(content)
-    manifest = cli.read_manifest("pervyy-serf")
-    manifest |= {
-        "finished_file": {
-            "path": "finished/pervyy-serf.mp4",
-            "sha256": hashlib.sha256(content).hexdigest(),
-        },
-        "default_language": "ru",
-        "default_audio_language": "ru",
-        "tags": ["серф"],
-    }
-    cli.write_manifest("pervyy-serf", manifest)
-    cli.video_dir("pervyy-serf").joinpath("description.md").write_text("Едем на океан.")
-
 
 def test_a_manifest_without_an_upload_is_planned_as_a_new_upload(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    _new_video(cli, tmp_path / "media")
+    ready_to_upload(cli, tmp_path / "media")
 
     result = cli("plan", "--json")
 
@@ -51,12 +30,6 @@ def test_a_manifest_without_an_upload_is_planned_as_a_new_upload(
     assert connected.modifying_requests() == []
 
 
-def _plan(cli: Cli, tmp_path: Path) -> str:
-    saved = tmp_path / "plan.json"
-    assert cli("plan", "--out", str(saved)).exit_code == 0
-    return str(saved)
-
-
 def _plan_data(cli: Cli) -> dict[str, list[dict[str, object]]]:
     return cast("dict[str, dict[str, list[dict[str, object]]]]", cli("plan", "--json").json())[
         "plan"
@@ -67,9 +40,9 @@ def test_apply_uploads_nothing_without_an_explicit_yes(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
 
-    result = cli("apply", _plan(cli, tmp_path), "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--media-root", str(media))
 
     assert result.exit_code == 1
     assert "pervyy-serf" in result.err
@@ -82,9 +55,9 @@ def test_after_yes_the_finished_file_is_uploaded_with_the_manifests_metadata(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
 
-    result = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media), "--json")
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media), "--json")
 
     assert result.json() == {
         "ok": True,
@@ -126,11 +99,11 @@ def test_an_upload_resumes_where_the_network_failed(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     connected.drop_upload_after = 100
     size = len(FILM)
 
-    result = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert result.exit_code == 0
     assert _session_puts(connected) == [
@@ -147,10 +120,10 @@ def test_a_lost_answer_does_not_upload_the_video_twice(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     connected.lose_responses = 1
 
-    result = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert result.exit_code == 0
     [youtube_id] = connected.channels[CHANNEL].uploads
@@ -163,11 +136,11 @@ def test_an_upload_cut_off_in_one_apply_is_finished_by_the_next_without_starting
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     connected.drop_upload_after = 100
     connected.lose_responses = 100  # the network stays down
 
-    first = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media), "--json")
+    first = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media), "--json")
 
     assert first.exit_code == 1
     failed = cast("dict[str, list[dict[str, str]]]", first.json())["failed"]
@@ -177,7 +150,7 @@ def test_an_upload_cut_off_in_one_apply_is_finished_by_the_next_without_starting
     assert connected.channels[CHANNEL].uploads == []
 
     connected.lose_responses = 0
-    second = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    second = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert second.exit_code == 0
     assert _inserts(connected) == 1
@@ -191,15 +164,17 @@ def test_an_upload_finished_while_its_answer_was_lost_is_recorded_by_the_next_ap
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     connected.lose_responses = 100
 
-    assert cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media)).exit_code == 1
+    assert (
+        cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media)).exit_code == 1
+    )
     [youtube_id] = connected.channels[CHANNEL].uploads
     assert cli.read_manifest("pervyy-serf")["upload"] is None
 
     connected.lose_responses = 0
-    second = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    second = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert second.exit_code == 0
     upload = cast("dict[str, str]", cli.read_manifest("pervyy-serf")["upload"])
@@ -212,14 +187,14 @@ def test_a_failure_after_the_upload_leaves_only_that_step_in_the_next_plan(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     cli.video_dir("pervyy-serf").joinpath("captions.ru.srt").write_text("1\n00:00:01,000 --> ...")
     manifest = cli.read_manifest("pervyy-serf")
     manifest["captions"] = [{"language": "ru", "file": "captions.ru.srt"}]
     cli.write_manifest("pervyy-serf", manifest)
     connected.refuse_captions["uploaded001"] = "invalidMetadata"
 
-    first = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    first = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert first.exit_code == 1
     upload = cast("dict[str, str]", cli.read_manifest("pervyy-serf")["upload"])
@@ -233,7 +208,7 @@ def test_a_failure_after_the_upload_leaves_only_that_step_in_the_next_plan(
     ] == [("pervyy-serf", "captions", "pending")]
 
     del connected.refuse_captions["uploaded001"]
-    second = cli("apply", _plan(cli, tmp_path), "--media-root", str(media))
+    second = cli("apply", save_plan(cli, tmp_path), "--media-root", str(media))
 
     assert second.exit_code == 0
     assert _inserts(connected) == 1
@@ -244,7 +219,7 @@ def test_a_new_uploads_cover_and_captions_are_applied_after_the_upload(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     cover = media / "covers" / "one.jpg"
     cover.parent.mkdir(parents=True)
     cover.write_bytes(b"\xff\xd8\xff cover")
@@ -257,7 +232,7 @@ def test_a_new_uploads_cover_and_captions_are_applied_after_the_upload(
     manifest["captions"] = [{"language": "ru", "file": "captions.ru.srt"}]
     cli.write_manifest("pervyy-serf", manifest)
 
-    result = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert result.exit_code == 0
     [youtube_id] = connected.channels[CHANNEL].uploads
@@ -271,8 +246,8 @@ def test_a_new_upload_is_refused_when_the_manifest_changed_since_the_plan(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
-    saved = _plan(cli, tmp_path)
+    ready_to_upload(cli, media)
+    saved = save_plan(cli, tmp_path)
     manifest = cli.read_manifest("pervyy-serf")
     manifest["titles"] = ["Другое название"]
     cli.write_manifest("pervyy-serf", manifest)
@@ -288,8 +263,10 @@ def test_rejected_and_failed_uploads_are_reported_by_the_plan(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
-    assert cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media)).exit_code == 0
+    ready_to_upload(cli, media)
+    assert (
+        cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media)).exit_code == 0
+    )
     video = connected.videos["uploaded001"]
     video.status |= {"uploadStatus": "rejected", "rejectionReason": "duplicate"}
 
@@ -313,10 +290,10 @@ def test_an_upload_briefly_refused_is_retried_after_waiting(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     connected.refuse_chunks = 2
 
-    result = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert result.exit_code == 0
     assert cli.waits == [1, 2]
@@ -328,10 +305,10 @@ def test_an_upload_that_makes_no_progress_gives_up_after_waiting_longer_each_tim
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     connected.refuse_chunks = 1000
 
-    result = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert result.exit_code == 1
     assert "apply again to resume" in result.err
@@ -343,8 +320,8 @@ def test_an_upload_fails_without_the_drive_or_with_an_altered_file(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
-    saved = _plan(cli, tmp_path)
+    ready_to_upload(cli, media)
+    saved = save_plan(cli, tmp_path)
 
     absent = cli("apply", saved, "--yes")
     (media / "finished" / "pervyy-serf.mp4").write_bytes(b"altered")
@@ -361,7 +338,9 @@ def _cut_off(cli: Cli, youtube: FakeYouTube, tmp_path: Path) -> None:
     youtube.drop_upload_after = 100
     youtube.lose_responses = 100
     media = tmp_path / "media"
-    assert cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media)).exit_code == 1
+    assert (
+        cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media)).exit_code == 1
+    )
     youtube.lose_responses = 0
 
 
@@ -369,11 +348,11 @@ def test_an_upload_starts_over_when_youtube_forgot_its_session(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     _cut_off(cli, connected, tmp_path)
     connected.upload_sessions.clear()
 
-    result = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert result.exit_code == 0
     assert _inserts(connected) == 2
@@ -385,7 +364,7 @@ def test_an_upload_starts_over_when_the_finished_file_changed_since_it_was_cut_o
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     media = tmp_path / "media"
-    _new_video(cli, media)
+    ready_to_upload(cli, media)
     _cut_off(cli, connected, tmp_path)
     recut = FILM + b" recut"
     (media / "finished" / "pervyy-serf.mp4").write_bytes(recut)
@@ -396,7 +375,7 @@ def test_an_upload_starts_over_when_the_finished_file_changed_since_it_was_cut_o
     }
     cli.write_manifest("pervyy-serf", manifest)
 
-    result = cli("apply", _plan(cli, tmp_path), "--yes", "--media-root", str(media))
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
 
     assert result.exit_code == 0
     [youtube_id] = connected.channels[CHANNEL].uploads

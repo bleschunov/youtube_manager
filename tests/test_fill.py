@@ -2,8 +2,7 @@ import json
 import unicodedata
 from typing import TYPE_CHECKING
 
-import pytest
-from fake_youtube import CLIENT_ID, CLIENT_SECRET
+from conftest import CHANNEL, import_channel
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -11,32 +10,13 @@ if TYPE_CHECKING:
     from conftest import Cli
     from fake_youtube import FakeYouTube
 
-CHANNEL = "UCfakechannel0000000001"
 LACKING = "import/lacking.json"
-
-
-@pytest.fixture(autouse=True)
-def _no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
-
-
-@pytest.fixture
-def connected(youtube: FakeYouTube, repo: Path, monkeypatch: pytest.MonkeyPatch) -> FakeYouTube:
-    youtube.add_channel(CHANNEL, "Серф")
-    (repo / "channel.json").write_text(
-        json.dumps({"format_version": 1, "channel_id": CHANNEL}), encoding="utf-8"
-    )
-    monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_ID", CLIENT_ID)
-    monkeypatch.setenv("YOUTUBE_MANAGER_CLIENT_SECRET", CLIENT_SECRET)
-    monkeypatch.setenv("YOUTUBE_MANAGER_REFRESH_TOKEN", youtube.grant_refresh_token(CHANNEL))
-    return youtube
 
 
 def _imported(cli: Cli, connected: FakeYouTube, *videos: tuple[str, str]) -> None:
     for youtube_id, title in videos:
         connected.add_video(CHANNEL, youtube_id, title=title)
-    assert cli("import").exit_code == 0
-    assert cli("import", "--write").exit_code == 0
+    import_channel(cli)
 
 
 def _fill(cli: Cli, *args: str) -> dict[str, object]:

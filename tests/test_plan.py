@@ -1,18 +1,13 @@
 import json
 from typing import TYPE_CHECKING, TypedDict, cast
 
+from conftest import CHANNEL, import_channel
+
 if TYPE_CHECKING:
     from pathlib import Path
 
     from conftest import Cli, Result
     from fake_youtube import FakeVideo, FakeYouTube
-
-CHANNEL = "UCfakechannel0000000001"
-
-
-def _import(cli: Cli) -> None:
-    assert cli("import").exit_code == 0
-    assert cli("import", "--write").exit_code == 0
 
 
 def test_plan_right_after_import_is_empty_and_modifies_nothing(
@@ -22,7 +17,7 @@ def test_plan_right_after_import_is_empty_and_modifies_nothing(
     video.snippet |= {"description": "Едем на океан.", "tags": ["серф"]}
     scheduled = connected.add_video(CHANNEL, "aaaaaaaaaa2", title="Волна!", duration="PT45S")
     scheduled.status |= {"privacyStatus": "private", "publishAt": "2099-03-01T09:00:00Z"}
-    _import(cli)
+    import_channel(cli)
     # Without a finished file there is nothing to upload yet.
     assert cli("new", "Ещё", "не", "загружено").exit_code == 0
 
@@ -67,7 +62,7 @@ def test_a_manifest_edit_is_a_pending_change_from_youtubes_value_to_the_manifest
     cli: Cli, connected: FakeYouTube
 ) -> None:
     connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
-    _import(cli)
+    import_channel(cli)
     manifest = cli.read_manifest("pervyy-serf")
     manifest["titles"] = ["Мой первый серф"]
     manifest["tags"] = ["серф"]
@@ -109,7 +104,7 @@ def test_studio_edits_are_drift_and_edits_on_both_sides_are_conflicts(
 ) -> None:
     video = connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
     video.snippet |= {"description": "Едем на океан."}
-    _import(cli)
+    import_channel(cli)
     video.snippet |= {
         "title": "Серф в Португалии",
         "description": "Едем на океан!",
@@ -160,7 +155,7 @@ def test_going_public_and_a_moved_release_date_stand_out(cli: Cli, connected: Fa
         "privacyStatus": "private",
         "publishAt": "2099-03-01T09:00:00Z",
     }
-    _import(cli)
+    import_channel(cli)
     first = cli.read_manifest("pervyy-serf")
     first["access"] = "public"
     cli.write_manifest("pervyy-serf", first)
@@ -197,7 +192,7 @@ def test_a_scheduled_video_that_went_public_on_time_is_not_drift(
 ) -> None:
     video = connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
     video.status |= {"privacyStatus": "private", "publishAt": "2025-03-01T09:00:00Z"}
-    _import(cli)
+    import_channel(cli)
     _go_public(video)
 
     result = cli("plan", "--json")
@@ -210,7 +205,7 @@ def test_a_scheduled_video_published_before_its_release_date_is_drift(
 ) -> None:
     video = connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
     video.status |= {"privacyStatus": "private", "publishAt": "2099-03-01T09:00:00Z"}
-    _import(cli)
+    import_channel(cli)
     _go_public(video)
 
     result = cli("plan", "--json")
@@ -224,7 +219,7 @@ def test_a_plan_is_saved_for_apply_with_the_states_it_was_made_from(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
-    _import(cli)
+    import_channel(cli)
     manifest = cli.read_manifest("pervyy-serf")
     manifest["titles"] = ["Мой первый серф"]
     cli.write_manifest("pervyy-serf", manifest)
@@ -248,7 +243,7 @@ def test_an_upload_youtube_no_longer_has_is_reported_as_missing(
     cli: Cli, connected: FakeYouTube
 ) -> None:
     connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
-    _import(cli)
+    import_channel(cli)
     del connected.videos["aaaaaaaaaa1"]
 
     result = cli("plan", "--json")
@@ -264,7 +259,7 @@ def test_without_last_applied_state_a_difference_is_a_conflict_never_a_pending_c
     cli: Cli, connected: FakeYouTube
 ) -> None:
     connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
-    _import(cli)
+    import_channel(cli)
     (cli.video_dir("pervyy-serf") / "last_applied.json").unlink()
     manifest = cli.read_manifest("pervyy-serf")
     manifest["titles"] = ["Мой первый серф"]
@@ -283,7 +278,7 @@ def test_without_last_applied_state_a_difference_is_a_conflict_never_a_pending_c
 
 def test_plan_refuses_while_check_finds_problems(cli: Cli, connected: FakeYouTube) -> None:
     connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
-    _import(cli)
+    import_channel(cli)
     (cli.video_dir("pervyy-serf") / "description.md").unlink()
 
     result = cli("plan", "--json")
@@ -297,7 +292,7 @@ def test_plan_refuses_while_check_finds_problems(cli: Cli, connected: FakeYouTub
 
 def test_plan_refuses_a_broken_last_applied_state(cli: Cli, connected: FakeYouTube) -> None:
     connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
-    _import(cli)
+    import_channel(cli)
     (cli.video_dir("pervyy-serf") / "last_applied.json").write_text("{}", encoding="utf-8")
 
     result = cli("plan")

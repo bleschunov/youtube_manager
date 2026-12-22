@@ -1,19 +1,12 @@
 import hashlib
 from typing import TYPE_CHECKING
 
-import pytest
-
 if TYPE_CHECKING:
     from pathlib import Path
 
     from conftest import Cli
 
 VIDEO = "pervyy-serf"
-
-
-@pytest.fixture(autouse=True)
-def _no_media_root_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("YOUTUBE_MANAGER_MEDIA_ROOT", raising=False)
 
 
 COVER = {"path": "covers/pervyy-serf-a.jpg", "sha256": "a" * 64}
