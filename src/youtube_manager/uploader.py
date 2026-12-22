@@ -74,6 +74,13 @@ def _resume(repo: Repository, youtube: YouTube, media: MediaStore, new: NewUploa
             progress = youtube.send_upload(uri, size, _reader(media, path), progress)
     except UploadSessionExpiredError:
         return None
+    if isinstance(progress, str) and session.sha256 != new.finished_file.sha256:
+        msg = (
+            f"{new.video_id}: the earlier finished file was uploaded as {progress} before the "
+            "file changed; delete that upload in YouTube Studio and remove "
+            f"{SESSION_FILE} to upload the new file"
+        )
+        raise UserError(msg)
     return progress if isinstance(progress, str) else None
 
 

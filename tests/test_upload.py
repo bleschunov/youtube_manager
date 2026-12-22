@@ -399,6 +399,40 @@ def test_an_upload_starts_over_when_the_finished_file_changed_since_it_was_cut_o
     assert connected.videos[youtube_id].content == recut
 
 
+def test_an_upload_finished_from_a_file_recut_since_is_not_recorded_as_the_new_file(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    connected.lose_responses = 100
+    assert (
+        cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media)).exit_code == 1
+    )
+    connected.lose_responses = 0
+    [youtube_id] = connected.channels[CHANNEL].uploads
+    recut = FILM + b" recut"
+    (media / "finished" / "pervyy-serf.mp4").write_bytes(recut)
+    edit(
+        cli,
+        "pervyy-serf",
+        finished_file={
+            "path": "finished/pervyy-serf.mp4",
+            "sha256": hashlib.sha256(recut).hexdigest(),
+        },
+    )
+
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
+
+    assert result.exit_code == 1
+    assert (
+        f"pervyy-serf: the earlier finished file was uploaded as {youtube_id} "
+        "before the file changed" in result.err
+    )
+    assert cli.read_manifest("pervyy-serf")["upload"] is None
+    assert connected.channels[CHANNEL].uploads == [youtube_id]
+    assert _inserts(connected) == 1
+
+
 def test_an_upload_youtube_will_not_start_fails_and_stays_planned(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
