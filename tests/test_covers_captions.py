@@ -1,4 +1,5 @@
 import hashlib
+import json
 from typing import TYPE_CHECKING, TypedDict, cast
 
 if TYPE_CHECKING:
@@ -151,6 +152,9 @@ def test_a_running_test_leaves_title_and_cover_alone(
 
     assert (video.snippet["title"], video.snippet["tags"]) == ("Мой первый серф?", ["серф"])
     assert video.thumbnail is None
+    sent = connected.modifying_requests()
+    assert [(r.method, r.url.path) for r in sent] == [("PUT", "/youtube/v3/videos")]
+    assert json.loads(sent[0].content)["snippet"]["title"] == "Мой первый серф?"
     _edit(cli, "pervyy-serf", test=False)
     assert _changes(cli) == [
         ("pervyy-serf", "title", "conflict"),
