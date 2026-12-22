@@ -27,6 +27,8 @@ type Kind = Literal["pending", "drift", "conflict"]
 KINDS: tuple[Kind, ...] = ("pending", "drift", "conflict")
 # What a running Test & Compare decides; left alone, neither planned nor reported, until it ends.
 TESTED = ("title", "cover")
+# Fields YouTube keeps once set; clearing one in the manifest is never planned.
+UNCLEARABLE = ("cover", "default_language")
 
 
 class _Model(BaseModel):
@@ -176,11 +178,11 @@ def _plan_video(
     for name in ManagedFields.model_fields:
         if state.test and name in TESTED:
             continue
-        if name == "cover" and intent[name] is None:
-            # YouTube cannot take a cover away, so a video without covers keeps its last one.
-            continue
         change = _compare(name, intent[name], last[name], observed[name])
-        if change is not None:
+        # YouTube cannot take these away: a video without covers keeps its last one, and an
+        # update that leaves the default language out keeps the one it had. Drift still shows.
+        cleared = name in UNCLEARABLE and intent[name] is None
+        if change is not None and not (cleared and change.kind == "pending"):
             changes.append(change)
     return PlannedVideo(
         video_id=state.video_id, youtube_id=state.youtube_id, changes=changes, basis=state

@@ -363,3 +363,24 @@ def test_youtube_refuses_to_schedule_a_video_that_is_already_public(
     assert result.exit_code == 1
     assert "failed pervyy-serf: YouTube answered 400 invalidPublishAt" in result.err
     assert video.status["privacyStatus"] == "public"
+
+
+def test_clearing_the_default_language_plans_nothing_as_youtube_keeps_the_old_one(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    video = upload(connected)
+    import_channel(cli)
+    edit(cli, "pervyy-serf", default_language=None)
+    assert _changes(cli) == []
+
+    edit(cli, "pervyy-serf", tags=["серф"])
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+
+    assert video.snippet["defaultLanguage"] == "ru"
+    last = json.loads((cli.video_dir("pervyy-serf") / "last_applied.json").read_text("utf-8"))
+    assert last["default_language"] == "ru"
+    assert _changes(cli) == []
+
+    # A change made on YouTube is still reported.
+    video.snippet["defaultLanguage"] = "en"
+    assert _changes(cli) == [("pervyy-serf", "default_language", "conflict")]
