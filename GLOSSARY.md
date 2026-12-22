@@ -28,7 +28,11 @@ _Avoid_: Attachment, extra
 
 **Timeline**:
 The edit of a video: which stretches of which origins and assets it is assembled from, and in what order.
-_Avoid_: Edit plan, project
+_Avoid_: Project, edit plan (that is the older export a timeline is made from)
+
+**Edit plan**:
+An edit of a video made before timelines, exported by a video editor in its own format. Import turns it into the video's timeline; it is never kept as the edit itself.
+_Avoid_: Timeline, EDL, project
 
 **Transcript**:
 The full text of what is said in a video, kept for future edits and never sent to YouTube.
@@ -76,7 +80,11 @@ _Avoid_: Snapshot, cache, lock file
 
 **Drift**:
 A difference between intent and observed state caused by a change made on YouTube rather than in the manifest.
-_Avoid_: Conflict, desync
+_Avoid_: Desync
+
+**Conflict**:
+A field changed both in the manifest and on YouTube since the last applied state, to different values. It is reported alongside drift and never applied automatically; the channel manager settles it.
+_Avoid_: Drift (that is a change on YouTube alone), clash
 
 **Plan**:
 The list of changes that would bring YouTube in line with intent, shown before anything is changed.
