@@ -52,6 +52,10 @@ class MediaStore(Protocol):
         """Return the media path of an existing local file in the store, or None if it is not."""
         ...
 
+    def read(self, path: str) -> bytes:
+        """Return the content of an available file."""
+        ...
+
 
 def open_media_store(root: Path | None) -> MediaStore:
     """Return the media store for the configured root; None means none is configured."""
@@ -73,6 +77,9 @@ class _Unconfigured:
 
     def media_path(self, file: Path) -> None:
         del file
+
+    def read(self, path: str) -> bytes:
+        raise NotImplementedError(path)
 
 
 class LocalMediaStore:
@@ -108,6 +115,10 @@ class LocalMediaStore:
         """Return the SHA-256 checksum of a file."""
         with (self.root / path).open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    def read(self, path: str) -> bytes:
+        """Return the content of a file."""
+        return (self.root / path).read_bytes()
 
     def media_path(self, file: Path) -> str | None:
         """Return the media path of an existing file under the root, or None if it is not."""

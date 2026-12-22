@@ -186,7 +186,10 @@ def _write_video(
         "upload": {"youtube_id": video.youtube_id, "uploaded_on": video.published_on},
     }
     manifest = _valid(manifest_schema.validate(video_id, data))
-    state = last_applied.LastApplied(youtube_id=video.youtube_id, **fields.model_dump())
+    # No cover or captions are known to be applied until import --fill records local ones.
+    state = last_applied.LastApplied(
+        youtube_id=video.youtube_id, cover=None, captions={}, **fields.model_dump()
+    )
     last_applied.write(repo, video_id, state)
     repo.write_video(manifest, fields.description)
 
