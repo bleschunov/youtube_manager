@@ -68,6 +68,7 @@ def test_after_apply_the_next_plan_is_empty(
         "applied": ["pervyy-serf"],
         "failed": [],
         "not_attempted": [],
+        "needs_local": [],
     }
     assert video.snippet["title"] == "Мой первый серф"
     assert video.snippet["tags"] == ["серф", "океан"]
@@ -156,7 +157,13 @@ def test_apply_can_be_limited_to_chosen_videos(
     result = cli("apply", plan, "--video", "volna", "--json")
 
     assert result.exit_code == 0
-    assert result.json() == {"ok": True, "applied": ["volna"], "failed": [], "not_attempted": []}
+    assert result.json() == {
+        "ok": True,
+        "applied": ["volna"],
+        "failed": [],
+        "not_attempted": [],
+        "needs_local": [],
+    }
     assert (first.snippet["title"], second.snippet["title"]) == ("Первый серф", "Большая волна")
     assert cli("apply", plan, "--video", "nesuschestvuet").err == (
         "error: not in the plan: nesuschestvuet\n"
@@ -189,6 +196,7 @@ def test_one_failed_video_does_not_hide_the_others(
             }
         ],
         "not_attempted": [],
+        "needs_local": [],
     }
     assert cli("plan").out.splitlines()[0] == "dva (aaaaaaaaaa2)"
 
@@ -212,6 +220,7 @@ def test_a_dropped_connection_fails_one_video_and_the_others_are_applied(
         "applied": ["odin", "tri"],
         "failed": [{"video_id": "dva", "error": "connection reset by peer"}],
         "not_attempted": [],
+        "needs_local": [],
     }
 
 

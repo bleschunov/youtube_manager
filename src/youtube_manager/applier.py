@@ -35,11 +35,17 @@ if TYPE_CHECKING:
 
 @dataclass
 class Applied:
-    """What apply did: videos updated, videos YouTube refused and videos not tried."""
+    """What apply did: videos updated, videos YouTube refused and videos not tried.
+
+    `needs_local` lists videos whose cover was left pending for a local run, as the media drive
+    is not connected; their other changes were applied. `local_reason` says why.
+    """
 
     applied: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
     not_attempted: list[str] = field(default_factory=list)
+    needs_local: list[str] = field(default_factory=list)
+    local_reason: str | None = None
 
 
 def load(text: str) -> Plan:
@@ -63,8 +69,9 @@ def apply(  # noqa: PLR0913
 ) -> Applied:
     """Apply the plan's pending changes, to the chosen videos only when some are named.
 
-    Covers and finished files are read from the media store; without it a cover change fails
-    and stays pending. New uploads are refused unless `yes` says the person agreed to them.
+    Covers and finished files are read from the media store; without it a cover change is
+    skipped and stays pending for a local run, while the video's other changes are applied.
+    New uploads are refused unless `yes` says the person agreed to them.
     """
     videos, uploads = _choose(plan, chosen)
     if uploads and not yes:
@@ -85,7 +92,7 @@ def apply(  # noqa: PLR0913
         )
         raise UserError(msg)
     result = Applied()
-    steps: list[tuple[str, Callable[[], None]]] = [
+    steps: list[tuple[str, Callable[[], bool]]] = [
         (update.video_id, partial(_apply_update, repo, youtube, media, update, now))
         for video in videos
         if (update := _update(video)) is not None
@@ -95,7 +102,7 @@ def apply(  # noqa: PLR0913
     ]
     for index, (video_id, step) in enumerate(steps):
         try:
-            step()
+            skipped_cover = step()
         # A dropped connection or an unreadable file fails this video only; the rest go on.
         except (UserError, httpx.HTTPError, OSError) as error:
             result.failed[video_id] = str(error)
@@ -104,6 +111,9 @@ def apply(  # noqa: PLR0913
                 break
         else:
             result.applied.append(video_id)
+            if skipped_cover:
+                result.needs_local.append(video_id)
+                result.local_reason = media.unavailable()
     return result
 
 
@@ -123,8 +133,11 @@ def _choose(plan: Plan, chosen: list[str] | None) -> tuple[list[PlannedVideo], l
 
 def _apply_upload(
     repo: Repository, youtube: YouTube, media: MediaStore, new: NewUpload, now: datetime
-) -> None:
-    """Upload a new video, then apply its cover and captions as pending changes."""
+) -> bool:
+    """Upload a new video, then apply its cover and captions as pending changes.
+
+    Returns whether the cover was left for a local run.
+    """
     state = uploader.upload(repo, youtube, media, new, now)
     pending: dict[str, object] = {}
     if new.intent.cover is not None:
@@ -136,7 +149,8 @@ def _apply_upload(
             new.intent.model_dump(exclude={"cover", "captions"})
         )
         update = _Update(new.video_id, state.youtube_id, pending, observed, state)
-        _apply_update(repo, youtube, media, update, now)
+        return _apply_update(repo, youtube, media, update, now)
+    return False
 
 
 @dataclass(frozen=True)
@@ -174,8 +188,12 @@ def _update(video: PlannedVideo) -> _Update | None:
 
 def _apply_update(
     repo: Repository, youtube: YouTube, media: MediaStore, update: _Update, now: datetime
-) -> None:
-    """Apply a video's steps in turn, recording each; a failed step stays pending."""
+) -> bool:
+    """Apply a video's steps in turn, recording each; a failed step stays pending.
+
+    Covers are applied locally only: without the media drive the cover step is skipped and
+    stays pending. Returns whether it was.
+    """
     state = update.last_applied
     fields = {
         name: value
@@ -193,11 +211,13 @@ def _apply_update(
             raise UserError(msg)
         youtube.update(update.youtube_id, target, now)
         state = _record(repo, update.video_id, state, fields)
-    if "cover" in update.pending:
+    skipped_cover = "cover" in update.pending and media.unavailable() is not None
+    if "cover" in update.pending and not skipped_cover:
         _apply_cover(repo, youtube, media, update)
         state = _record(repo, update.video_id, state, {"cover": update.pending["cover"]})
     if "captions" in update.pending:
         _apply_captions(repo, youtube, update, state)
+    return skipped_cover
 
 
 def _record(
@@ -213,10 +233,6 @@ def _apply_cover(repo: Repository, youtube: YouTube, media: MediaStore, update: 
     manifest = _manifest(repo, update.video_id)
     # A cover is pending only when the manifest has an active one.
     cover = manifest.covers[manifest.active_cover or 0]
-    absent = media.unavailable()
-    if absent is not None:
-        msg = f"the cover cannot be applied: {absent}"
-        raise UserError(msg)
     verdict = media.verify(MediaFile(cover.path, cover.sha256))
     if verdict is not Verdict.OK:
         msg = f"cover {cover.path}: {verdict.value}"

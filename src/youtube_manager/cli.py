@@ -415,6 +415,10 @@ def _run_apply(args: argparse.Namespace, repo: Repository, services: Services) -
     lines = [f"applied {video_id}" for video_id in result.applied]
     lines += [f"failed {video_id}: {error}" for video_id, error in result.failed.items()]
     lines += [f"not attempted {video_id}" for video_id in result.not_attempted]
+    lines += [
+        f"needs a local run {video_id}: cover ({result.local_reason})"
+        for video_id in result.needs_local
+    ]
     lines.append(
         f"applied {len(result.applied)}, failed {len(result.failed)}, "
         f"not attempted {len(result.not_attempted)}"
@@ -426,6 +430,7 @@ def _run_apply(args: argparse.Namespace, repo: Repository, services: Services) -
             "applied": result.applied,
             "failed": [{"video_id": v, "error": e} for v, e in result.failed.items()],
             "not_attempted": result.not_attempted,
+            "needs_local": result.needs_local,
         },
         "\n".join(lines),
         exit_code=0 if ok else 1,

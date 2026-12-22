@@ -56,36 +56,43 @@ def test_a_new_active_cover_is_uploaded_from_the_media_drive_and_then_the_plan_i
         "applied": ["pervyy-serf"],
         "failed": [],
         "not_attempted": [],
+        "needs_local": [],
     }
     assert video.thumbnail == COVER
     assert _changes(cli) == []
 
 
-def test_a_cover_step_that_fails_without_the_drive_stays_in_the_next_plan(
+def test_without_the_drive_apply_skips_the_cover_for_a_local_run_and_applies_the_rest(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     video = upload(connected)
     import_channel(cli)
     cover = _cover(tmp_path / "media", "one.jpg", COVER)
-    edit(cli, "pervyy-serf", titles=["Мой первый серф"], covers=[cover], active_cover=0)
+    edit(
+        cli,
+        "pervyy-serf",
+        titles=["Мой первый серф"],
+        covers=[cover],
+        active_cover=0,
+        captions=[_captions(cli, "ru", SRT)],
+    )
 
     result = cli("apply", save_plan(cli, tmp_path), "--json")
 
-    assert result.exit_code == 1
+    assert result.exit_code == 0
     assert result.json() == {
-        "ok": False,
-        "applied": [],
-        "failed": [
-            {
-                "video_id": "pervyy-serf",
-                "error": "the cover cannot be applied: no media root is configured",
-            }
-        ],
+        "ok": True,
+        "applied": ["pervyy-serf"],
+        "failed": [],
         "not_attempted": [],
+        "needs_local": ["pervyy-serf"],
     }
     assert video.snippet["title"] == "Мой первый серф"
+    assert [c.language for c in connected.captions.values()] == ["ru"]
     assert video.thumbnail is None
     assert _changes(cli) == [("pervyy-serf", "cover", "pending")]
+    text = cli("apply", save_plan(cli, tmp_path))
+    assert "needs a local run pervyy-serf: cover (no media root is configured)" in text.out
 
 
 def test_a_cover_that_differs_from_its_checksum_is_not_uploaded(

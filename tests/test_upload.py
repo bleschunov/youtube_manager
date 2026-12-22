@@ -65,6 +65,7 @@ def test_after_yes_the_finished_file_is_uploaded_with_the_manifests_metadata(
         "applied": ["pervyy-serf"],
         "failed": [],
         "not_attempted": [],
+        "needs_local": [],
     }
     [youtube_id] = connected.channels[CHANNEL].uploads
     video = connected.videos[youtube_id]
