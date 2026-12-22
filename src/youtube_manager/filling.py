@@ -5,11 +5,16 @@ its upload by a YouTube ID anywhere in its top-level text values, such as `youtu
 watch URL. Older files are only read, never changed. A field is filled only while the manifest
 leaves it empty, so rerunning keeps what is already there. What is still missing afterwards is
 listed per video in `import/missing.json`, for an agent to fetch through the browser.
+
+Takeout gives only its video metadata tables and its uploaded media, which is named by title;
+it holds neither captions nor covers of uploaded videos.
 """
 
 import csv
 import json
 import re
+import unicodedata
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path, PurePosixPath
@@ -18,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict
 
 from youtube_manager import last_applied, managed, manifest as manifest_schema
+from youtube_manager.matching import VIDEO_SUFFIXES
 from youtube_manager.store import write_atomically, write_json
 
 if TYPE_CHECKING:
@@ -47,6 +53,14 @@ TAKEOUT_COLUMNS = {
     "tags": ("tags", "tag", "video tags", "теги", "тег"),
     "thumbnail_url": ("thumbnail url", "url значка", "значок видео"),
 }
+# Takeout keeps the video metadata tables in `YouTube and YouTube Music/video metadata/`;
+# other folders (playlists, comments, channels) hold CSVs with video IDs that are not about it.
+TAKEOUT_FOLDER = "YouTube and YouTube Music"
+TAKEOUT_METADATA = "video metadata"
+# Takeout names uploaded media by title in `videos/`: characters file names cannot hold become
+# `_`, and repeated titles get a counter before the extension, as in `X.mp4`, `X(1).mp4`.
+TAKEOUT_VIDEOS = "videos"
+NOT_IN_FILE_NAMES = re.compile(r'[\\/:*?"<>|]')
 type Lack = Literal["cover", "captions", "finished_file"]
 
 
@@ -61,6 +75,7 @@ class Missing(_Model):
     youtube_id: str
     missing: list[Lack]
     thumbnail_url: str | None = None
+    takeout_files: list[str] = []
 
 
 class MissingList(_Model):
@@ -128,6 +143,7 @@ def fill(repo: Repository, media: MediaStore, metadata: list[Path], takeout: Pat
         if manifest.upload
     }
     takeout_records = _takeout(takeout, result.unread) if takeout else iter(())
+    takeout_videos = _takeout_videos(takeout) if takeout else {}
     for record in chain(takeout_records, _records(metadata, result.unread)):
         youtube_ids = sorted(_youtube_ids(record.data) & by_upload.keys())
         if len(youtube_ids) != 1:
@@ -140,6 +156,18 @@ def fill(repo: Repository, media: MediaStore, metadata: list[Path], takeout: Pat
         if thumbnail:
             thumbnails.setdefault(video_id, thumbnail)
         manifests[video_id] = _fill_from(repo, media, manifests[video_id], record, result)
+    takeout_files = {
+        video_id: _named_after(repo, manifest, takeout_videos)
+        for video_id, manifest in manifests.items()
+        if takeout and manifest.finished_file is None
+    }
+    fits = Counter(path for paths in takeout_files.values() for path in paths)
+    for video_id, paths in takeout_files.items():
+        if takeout and len(paths) == 1 and fits[paths[0]] == 1:
+            filled = _finished_from_takeout(repo, media, manifests[video_id], takeout / paths[0])
+            if filled:
+                manifests[video_id] = filled
+                result.filled.append(Fill(video_id, "finished_file", paths[0]))
     for video_id, manifest in manifests.items():
         lacking = _lacking(manifest)
         if lacking and manifest.upload:
@@ -150,6 +178,9 @@ def fill(repo: Repository, media: MediaStore, metadata: list[Path], takeout: Pat
                     youtube_id=youtube_id,
                     missing=lacking,
                     thumbnail_url=thumbnails.get(video_id),
+                    takeout_files=takeout_files.get(video_id, [])
+                    if "finished_file" in lacking
+                    else [],
                 )
             )
     write_json(repo.root / MISSING, MissingList(videos=result.missing).model_dump(mode="json"))
@@ -182,6 +213,22 @@ def _fill_from(
     result.filled += [
         Fill(manifest.video_id, name, record.source) for name in update if name != "active_cover"
     ]
+    return filled
+
+
+def _finished_from_takeout(
+    repo: Repository,
+    media: MediaStore,
+    manifest: manifest_schema.Manifest,
+    file: Path,
+) -> manifest_schema.Manifest | None:
+    """Record a Takeout media file as the finished file if it lies on the media drive."""
+    path = media.media_path(file)
+    if path is None:
+        return None
+    finished = manifest_schema.FinishedFile(path=path, sha256=media.checksum(path))
+    filled = manifest.model_copy(update={"finished_file": finished})
+    repo.write_manifest(filled)
     return filled
 
 
@@ -280,30 +327,62 @@ def _lacking(manifest: manifest_schema.Manifest) -> list[Lack]:
 
 
 def _takeout(root: Path, unread: list[Unread]) -> Iterator[_Record]:
-    """Yield a record per row of every table in the Takeout that has a Video ID column."""
+    """Yield a record per row of every video metadata table, found by its video ID column."""
     found = False
-    for path in sorted(root.rglob("*.csv")) if root.is_dir() else []:
+    tables = root.rglob(f"{TAKEOUT_METADATA}/*.csv") if root.is_dir() else []
+    for path in sorted(tables):
+        source = path.relative_to(root).as_posix()
         try:
             with path.open(encoding="utf-8-sig", newline="") as stream:
-                rows = list(csv.DictReader(stream))
+                reader = csv.DictReader(stream)
+                headers = list(reader.fieldnames or [])
+                rows = list(reader)
         except (OSError, UnicodeDecodeError, csv.Error) as error:
-            unread.append(Unread(path.relative_to(root).as_posix(), f"is not CSV: {error}"))
+            unread.append(Unread(source, f"is not CSV: {error}"))
             continue
-        columns = {name.strip().lower(): name for name in (rows[0] if rows else {})}
+        columns = {name.strip().lower(): name for name in headers}
         keys = {
             key: columns[next(alias for alias in aliases if alias in columns)]
             for key, aliases in TAKEOUT_COLUMNS.items()
             if any(alias in columns for alias in aliases)
         }
         if "youtube_id" not in keys:
+            names = ", ".join(headers) or "none"
+            unread.append(Unread(source, f"has no known video ID column; its columns: {names}"))
             continue
         found = True
-        source = path.relative_to(root).as_posix()
         for row in rows:
             data: dict[str, object] = {key: row.get(column) or "" for key, column in keys.items()}
             yield _Record(data, source, path.parent)
     if not found:
-        unread.append(Unread(str(root), "holds no video metadata table with a Video ID column"))
+        problem = f"holds no {TAKEOUT_FOLDER}/{TAKEOUT_METADATA}/*.csv with a known video ID column"
+        unread.append(Unread(str(root), problem))
+
+
+def _takeout_videos(root: Path) -> dict[str, list[str]]:
+    """Return the Takeout's media files by the name their title became, counter removed."""
+    by_name: dict[str, list[str]] = defaultdict(list)
+    files = root.rglob(f"{TAKEOUT_VIDEOS}/*") if root.is_dir() else []
+    for path in sorted(files):
+        if path.name.startswith(".") or path.suffix.lower() not in VIDEO_SUFFIXES:
+            continue
+        stem = unicodedata.normalize("NFC", path.stem)
+        source = path.relative_to(root).as_posix()
+        by_name[stem].append(source)
+        base = re.sub(r"\(\d+\)$", "", stem)
+        if base != stem:
+            by_name[base].append(source)
+    return by_name
+
+
+def _named_after(
+    repo: Repository, manifest: manifest_schema.Manifest, by_name: dict[str, list[str]]
+) -> list[str]:
+    """Return the Takeout media files named after one of the video's titles or YouTube's."""
+    api = last_applied.read(repo, manifest.video_id)
+    titles = [*manifest.titles, *([api.title] if api else [])]
+    names = {unicodedata.normalize("NFC", NOT_IN_FILE_NAMES.sub("_", title)) for title in titles}
+    return sorted({path for name in names for path in by_name.get(name, [])})
 
 
 def _records(folders: list[Path], unread: list[Unread]) -> Iterator[_Record]:
