@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from youtube_manager.managed import ManagedFields
+from youtube_manager.managed import UNOBSERVABLE, ManagedFields, ObservableFields
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -24,6 +24,8 @@ _UNKNOWN = object()
 
 type Kind = Literal["pending", "drift", "conflict"]
 KINDS: tuple[Kind, ...] = ("pending", "drift", "conflict")
+# What a running Test & Compare decides; left alone, neither planned nor reported, until it ends.
+TESTED = ("title", "cover")
 
 
 class _Model(BaseModel):
@@ -34,13 +36,15 @@ class VideoState(_Model):
     """The three states of one uploaded video.
 
     `last_applied` is None when none is recorded, `observed` when YouTube no longer has the upload.
+    `test` is true while a Test & Compare runs on the video.
     """
 
     video_id: str
     youtube_id: str
     intent: ManagedFields
     last_applied: ManagedFields | None
-    observed: ManagedFields | None
+    observed: ObservableFields | None
+    test: bool
 
 
 class Upload(_Model):
@@ -104,18 +108,28 @@ def plan(channel_id: str, states: list[VideoState], now: datetime) -> Plan:
     return Plan(channel_id=channel_id, videos=videos, missing=missing)
 
 
-def _plan_video(state: VideoState, observed_fields: ManagedFields, now: datetime) -> PlannedVideo:
+def _plan_video(
+    state: VideoState, observed_fields: ObservableFields, now: datetime
+) -> PlannedVideo:
     intent = state.intent.model_dump(mode="json")
     if state.last_applied is None:
         # Who changed what cannot be told, so every difference is a conflict.
-        observed = observed_fields.model_dump(mode="json")
-        last: dict[str, object] = dict.fromkeys(observed, _UNKNOWN)
+        # Of what YouTube does not report, nothing is known to be there.
+        nothing: dict[str, object] = {"cover": None, "captions": {}}
+        observed = observed_fields.model_dump(mode="json") | nothing
+        last: dict[str, object] = dict.fromkeys(intent, _UNKNOWN)
     else:
         released = _released(observed_fields, state.last_applied, now)
-        observed = released.model_dump(mode="json")
         last = state.last_applied.model_dump(mode="json")
+        # What YouTube does not report is taken to be what was last applied.
+        observed = released.model_dump(mode="json") | {name: last[name] for name in UNOBSERVABLE}
     changes: list[Change] = []
     for name in ManagedFields.model_fields:
+        if state.test and name in TESTED:
+            continue
+        if name == "cover" and intent[name] is None:
+            # YouTube cannot take a cover away, so a video without covers keeps its last one.
+            continue
         change = _compare(name, intent[name], last[name], observed[name])
         if change is not None:
             changes.append(change)
@@ -124,7 +138,7 @@ def _plan_video(state: VideoState, observed_fields: ManagedFields, now: datetime
     )
 
 
-def _released(observed: ManagedFields, last: ManagedFields, now: datetime) -> ManagedFields:
+def _released(observed: ObservableFields, last: ManagedFields, now: datetime) -> ObservableFields:
     """Return observed state with a release that happened on time read as the expected one.
 
     Once a scheduled video goes public, YouTube stops reporting its release time.

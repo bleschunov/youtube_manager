@@ -7,19 +7,22 @@ status; a failure is recorded and the others go on, except when the quota is spe
 """
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, cast
 
 from pydantic import ValidationError
 
-from youtube_manager import last_applied, states
+from youtube_manager import last_applied, manifest as manifest_schema, states
 from youtube_manager.errors import UserError
+from youtube_manager.managed import ObservableFields
+from youtube_manager.media import MediaFile, Verdict
 from youtube_manager.planner import Plan, PlannedVideo
 from youtube_manager.youtube import YouTubeError
 
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from youtube_manager.managed import ManagedFields
+    from youtube_manager.media import MediaStore
     from youtube_manager.store import Repository
     from youtube_manager.youtube import YouTube
 
@@ -42,10 +45,19 @@ def load(text: str) -> Plan:
         raise UserError(msg) from error
 
 
-def apply(
-    repo: Repository, youtube: YouTube, plan: Plan, now: datetime, chosen: list[str] | None = None
+def apply(  # noqa: PLR0913
+    repo: Repository,
+    youtube: YouTube,
+    plan: Plan,
+    now: datetime,
+    *,
+    media: MediaStore,
+    chosen: list[str] | None = None,
 ) -> Applied:
-    """Apply the plan's pending changes, to the chosen videos only when some are named."""
+    """Apply the plan's pending changes, to the chosen videos only when some are named.
+
+    Covers are read from the media store; without it a cover change fails and stays pending.
+    """
     videos = _choose(plan, chosen)
     current = {state.video_id: state for state in states.gather(repo, youtube)}
     changed = [video.video_id for video in videos if current.get(video.video_id) != video.basis]
@@ -59,7 +71,7 @@ def apply(
     updates = [update for video in videos if (update := _update(video)) is not None]
     for index, update in enumerate(updates):
         try:
-            _apply_update(repo, youtube, update, now)
+            _apply_update(repo, youtube, media, update, now)
         except UserError as error:
             result.failed[update.video_id] = str(error)
             if isinstance(error, YouTubeError) and error.reason == "quotaExceeded":
@@ -83,11 +95,12 @@ def _choose(plan: Plan, chosen: list[str] | None) -> list[PlannedVideo]:
 
 @dataclass(frozen=True)
 class _Update:
-    """One video's update: what YouTube is to hold and the last applied state after it."""
+    """One video's pending changes, what YouTube holds now and the last applied state."""
 
     video_id: str
     youtube_id: str
-    target: ManagedFields
+    pending: dict[str, object]
+    observed: ObservableFields
     last_applied: last_applied.LastApplied
 
 
@@ -103,21 +116,104 @@ def _update(video: PlannedVideo) -> _Update | None:
     # Without last applied or observed state nothing is pending, only conflicts or missing.
     if not pending or observed is None or last is None:
         return None
-    state = last.model_dump() | pending | {"youtube_id": video.youtube_id}
+    state = last.model_dump() | {"youtube_id": video.youtube_id}
     return _Update(
         video.video_id,
         video.youtube_id,
-        observed.model_copy(update=pending),
+        pending,
+        observed,
         last_applied.LastApplied.model_validate(state),
     )
 
 
-def _apply_update(repo: Repository, youtube: YouTube, update: _Update, now: datetime) -> None:
-    if update.target.default_audio_language is None:
-        msg = (
-            "default_audio_language is not set; YouTube sets en-US when an update leaves it out, "
-            "so set it in the manifest"
-        )
+def _apply_update(
+    repo: Repository, youtube: YouTube, media: MediaStore, update: _Update, now: datetime
+) -> None:
+    """Apply a video's steps in turn, recording each; a failed step stays pending."""
+    state = update.last_applied
+    fields = {
+        name: value
+        for name, value in update.pending.items()
+        if name in ObservableFields.model_fields
+    }
+    if fields:
+        target = update.observed.model_copy(update=fields)
+        if target.default_audio_language is None:
+            msg = (
+                "default_audio_language is not set; YouTube sets en-US when an update leaves it "
+                "out, so set it in the manifest"
+            )
+            raise UserError(msg)
+        youtube.update(update.youtube_id, target, now)
+        state = _record(repo, update.video_id, state, fields)
+    if "cover" in update.pending:
+        _apply_cover(repo, youtube, media, update)
+        state = _record(repo, update.video_id, state, {"cover": update.pending["cover"]})
+    if "captions" in update.pending:
+        _apply_captions(repo, youtube, update, state)
+
+
+def _record(
+    repo: Repository, video_id: str, state: last_applied.LastApplied, applied: dict[str, object]
+) -> last_applied.LastApplied:
+    new = last_applied.LastApplied.model_validate(state.model_dump() | applied)
+    last_applied.write(repo, video_id, new)
+    return new
+
+
+def _apply_cover(repo: Repository, youtube: YouTube, media: MediaStore, update: _Update) -> None:
+    """Upload the active cover from the media drive; covers are applied locally only."""
+    manifest = _manifest(repo, update.video_id)
+    # A cover is pending only when the manifest has an active one.
+    cover = manifest.covers[manifest.active_cover or 0]
+    absent = media.unavailable()
+    if absent is not None:
+        msg = f"the cover cannot be applied: {absent}"
         raise UserError(msg)
-    youtube.update(update.youtube_id, update.target, now)
-    last_applied.write(repo, update.video_id, update.last_applied)
+    verdict = media.verify(MediaFile(cover.path, cover.sha256))
+    if verdict is not Verdict.OK:
+        msg = f"cover {cover.path}: {verdict.value}"
+        raise UserError(msg)
+    youtube.set_thumbnail(update.youtube_id, media.read(cover.path), _media_type(cover.path))
+
+
+def _apply_captions(
+    repo: Repository, youtube: YouTube, update: _Update, state: last_applied.LastApplied
+) -> None:
+    """Make YouTube hold each language's captions file, recording every track applied.
+
+    A language's track is updated in place when YouTube has one, else inserted; tracks of
+    languages the manifest no longer lists are deleted. Automatic captions are left alone.
+    """
+    wanted = cast("dict[str, str]", update.pending["captions"])
+    applied = dict(state.captions)
+    files = {track.language: track.file for track in _manifest(repo, update.video_id).captions}
+    found = youtube.caption_tracks(update.youtube_id)
+    tracks = {track.language: track.caption_id for track in found}
+    for language, digest in wanted.items():
+        if applied.get(language) == digest:
+            continue
+        content = repo.text_file(update.video_id, files[language]).read_bytes()
+        if language in tracks:
+            youtube.update_captions(tracks[language], content)
+        else:
+            youtube.insert_captions(update.youtube_id, language, content)
+        applied[language] = digest
+        state = _record(repo, update.video_id, state, {"captions": dict(applied)})
+    for language in [language for language in applied if language not in wanted]:
+        if language in tracks:
+            youtube.delete_captions(tracks[language])
+        del applied[language]
+        state = _record(repo, update.video_id, state, {"captions": dict(applied)})
+
+
+def _media_type(path: str) -> str:
+    return "image/png" if PurePosixPath(path).suffix.lower() == ".png" else "image/jpeg"
+
+
+def _manifest(repo: Repository, video_id: str) -> manifest_schema.Manifest:
+    parsed = manifest_schema.parse(video_id, repo.read_manifest_text(video_id))
+    if isinstance(parsed, list):  # pragma: no cover - the plan's basis was checked first
+        msg = f"{video_id}: the manifest has problems"
+        raise UserError(msg)
+    return parsed

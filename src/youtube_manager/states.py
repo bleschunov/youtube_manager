@@ -21,16 +21,21 @@ def gather(repo: Repository, youtube: YouTube) -> list[VideoState]:
     if check(repo, open_media_store(None)).errors:
         msg = "the manifests have problems; fix what `youtube-manager check` reports first"
         raise UserError(msg)
-    known: dict[str, tuple[str, managed.ManagedFields]] = {}
+    known: dict[str, tuple[str, managed.ManagedFields, bool]] = {}
     for video_id in repo.video_ids():
         manifest = manifest_schema.parse(video_id, repo.read_manifest_text(video_id))
         if isinstance(manifest, list) or manifest.upload is None:
             continue
         text = repo.text_file(video_id, manifest.description_file).read_text(encoding="utf-8")
-        known[manifest.upload.youtube_id] = (video_id, managed.intent(manifest, text))
+        captions = {
+            track.language: managed.checksum(repo.text_file(video_id, track.file).read_bytes())
+            for track in manifest.captions
+        }
+        intent = managed.intent(manifest, text, captions)
+        known[manifest.upload.youtube_id] = (video_id, intent, manifest.test)
     observed = {video.youtube_id: video.fields for video in youtube.videos(list(known))}
     states: list[VideoState] = []
-    for youtube_id, (video_id, intent) in known.items():
+    for youtube_id, (video_id, intent, test) in known.items():
         state = last_applied.read(repo, video_id)
         states.append(
             VideoState(
@@ -39,6 +44,7 @@ def gather(repo: Repository, youtube: YouTube) -> list[VideoState]:
                 intent=intent,
                 last_applied=None if state is None else _fields(state),
                 observed=observed.get(youtube_id),
+                test=test,
             )
         )
     return states

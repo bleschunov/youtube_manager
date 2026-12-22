@@ -5,6 +5,7 @@ Values are in the manifest's terms, not YouTube's: a private video scheduled to 
 chapters included.
 """
 
+import hashlib
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -16,8 +17,8 @@ if TYPE_CHECKING:
     from youtube_manager.manifest import Manifest
 
 
-class ManagedFields(BaseModel):
-    """What the tool keeps in step on YouTube for one video."""
+class ObservableFields(BaseModel):
+    """The managed fields YouTube reports, so they can be observed and compared three ways."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -34,8 +35,35 @@ class ManagedFields(BaseModel):
     made_for_kids: bool
 
 
-def intent(manifest: Manifest, description_text: str) -> ManagedFields:
-    """Return what a manifest says YouTube should hold, its description file given as text."""
+# Managed fields YouTube does not report: it is taken to hold what was last applied.
+UNOBSERVABLE = ("cover", "captions")
+
+
+class ManagedFields(ObservableFields):
+    """What the tool keeps in step on YouTube for one video.
+
+    `cover` is the checksum of the active cover: YouTube never returns the uploaded file, so a
+    cover change is told by comparing it with the last applied one. `captions` maps each
+    language to the checksum of its captions file, compared the same way, as reading tracks
+    back costs too much quota.
+    """
+
+    cover: str | None
+    captions: dict[str, str]
+
+
+def checksum(content: bytes) -> str:
+    """Return the checksum a file is compared by."""
+    return hashlib.sha256(content).hexdigest()
+
+
+def intent(manifest: Manifest, description_text: str, captions: dict[str, str]) -> ManagedFields:
+    """Return what a manifest says YouTube should hold.
+
+    Its description file is given as text and its captions as the checksum of each language's
+    file.
+    """
+    cover = None if manifest.active_cover is None else manifest.covers[manifest.active_cover]
     return ManagedFields(
         title=manifest.titles[manifest.active_title],
         description=description.render(description_text, manifest.chapters),
@@ -48,4 +76,6 @@ def intent(manifest: Manifest, description_text: str) -> ManagedFields:
         license=manifest.license,
         embeddable=manifest.embeddable,
         made_for_kids=manifest.made_for_kids,
+        cover=None if cover is None else cover.sha256,
+        captions=captions,
     )

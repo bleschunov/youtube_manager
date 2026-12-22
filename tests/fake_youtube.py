@@ -7,6 +7,8 @@ shape the real API uses.
 """
 
 import base64
+import email
+import email.message
 import hashlib
 import json
 import secrets
@@ -14,7 +16,7 @@ import threading
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
@@ -24,15 +26,22 @@ if TYPE_CHECKING:
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105
 API = "https://www.googleapis.com/youtube/v3"
+UPLOAD_API = "https://www.googleapis.com/upload/youtube/v3"
 
 MAX_RESULTS = 50
 FIRST_UPLOAD_DAY = date(2024, 1, 1)
-# Units each faked call costs against the daily quota.
+# Units each faked call costs against the daily quota, by method and resource (the path after
+# `youtube/v3/`).
 QUOTA_COST = {
     ("GET", "channels"): 1,
     ("GET", "playlistItems"): 1,
     ("GET", "videos"): 1,
     ("PUT", "videos"): 50,
+    ("POST", "thumbnails/set"): 50,
+    ("GET", "captions"): 50,
+    ("POST", "captions"): 400,
+    ("PUT", "captions"): 450,
+    ("DELETE", "captions"): 50,
 }
 # Status properties an update keeps when it leaves them out; the others are reset.
 STATUS_KEPT = ("uploadStatus", "privacyStatus", "selfDeclaredMadeForKids", "containsSyntheticMedia")
@@ -82,6 +91,7 @@ class FakeVideo:
     snippet: dict[str, object]
     status: dict[str, object]
     content_details: dict[str, object]
+    thumbnail: bytes | None = None
 
     def resource(self, parts: set[str]) -> dict[str, object]:
         """Return the video resource with only the requested parts, as videos.list does."""
@@ -92,6 +102,29 @@ class FakeVideo:
         }
         item: dict[str, object] = {"kind": "youtube#video", "id": self.youtube_id}
         return item | {part: value for part, value in available.items() if part in parts}
+
+
+@dataclass
+class FakeCaption:
+    """One captions track of an upload; `track_kind` is `standard`, `asr` or `forced`."""
+
+    caption_id: str
+    youtube_id: str
+    language: str
+    content: bytes
+    track_kind: str = "standard"
+
+    def resource(self) -> dict[str, object]:
+        """Return the caption resource as captions.list does."""
+        snippet = {
+            "videoId": self.youtube_id,
+            "language": self.language,
+            "name": "",
+            "trackKind": self.track_kind,
+            "isDraft": False,
+            "status": "serving",
+        }
+        return {"kind": "youtube#caption", "id": self.caption_id, "snippet": snippet}
 
 
 @dataclass
@@ -108,7 +141,9 @@ class FakeYouTube:
     The person at the browser signs in to `account_channel`; an account whose ID is not among
     `channels` has no channel. Set `quota_exhausted` to answer every API call with the 403 that
     YouTube sends when the daily quota is spent, or `quota_remaining` to the units left today.
-    `refuse_update` maps a YouTube ID to the reason a 400 answers its videos.update with.
+    `refuse_update` maps a YouTube ID to the reason a 400 answers its videos.update with, and
+    `refuse_captions` to the reason one answers any change to its captions with. `captions`
+    holds every captions track by its ID.
     """
 
     channels: dict[str, FakeChannel] = field(default_factory=dict)
@@ -118,6 +153,8 @@ class FakeYouTube:
     quota_exhausted: bool = False
     quota_remaining: int | None = None
     refuse_update: dict[str, str] = field(default_factory=dict)
+    refuse_captions: dict[str, str] = field(default_factory=dict)
+    captions: dict[str, FakeCaption] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
     issued_secrets: list[str] = field(default_factory=list)
     _codes: dict[str, _Grant] = field(default_factory=dict)
@@ -236,6 +273,11 @@ class FakeYouTube:
             ("GET", f"{API}/playlistItems"): self._authorized(self._playlist_items_list),
             ("GET", f"{API}/videos"): self._authorized(self._videos_list),
             ("PUT", f"{API}/videos"): self._authorized(self._videos_update),
+            ("POST", f"{UPLOAD_API}/thumbnails/set"): self._authorized(self._thumbnails_set),
+            ("GET", f"{API}/captions"): self._authorized(self._captions_list),
+            ("POST", f"{UPLOAD_API}/captions"): self._authorized(self._captions_insert),
+            ("PUT", f"{UPLOAD_API}/captions"): self._authorized(self._captions_update),
+            ("DELETE", f"{API}/captions"): self._authorized(self._captions_delete),
         }
 
     def _token(self, request: httpx.Request) -> httpx.Response:
@@ -285,7 +327,7 @@ class FakeYouTube:
             channel_id = self._access_tokens.get(token) if scheme == "Bearer" else None
             if channel_id is None:
                 return google_error(401, "authError", "Invalid Credentials")
-            cost = QUOTA_COST[request.method, request.url.path.rsplit("/", 1)[-1]]
+            cost = QUOTA_COST[request.method, request.url.path.split("/youtube/v3/", 1)[1]]
             remaining = self.quota_remaining
             if self.quota_exhausted or (remaining is not None and remaining < cost):
                 return google_error(
@@ -379,6 +421,85 @@ class FakeYouTube:
         if isinstance(status, dict):
             video.status = status
         return httpx.Response(200, json=video.resource(parts))
+
+    def _thumbnails_set(
+        self, request: httpx.Request, channel: FakeChannel | None
+    ) -> httpx.Response:
+        """Keep the sent image as the video's cover."""
+        video = self.videos.get(request.url.params.get("videoId", ""))
+        if video is None or channel is None or video.channel_id != channel.channel_id:
+            return google_error(404, "videoNotFound", "The video cannot be found.")
+        if request.headers.get("Content-Type") not in {"image/jpeg", "image/png"}:
+            return google_error(400, "invalidImage", "The provided image content is invalid.")
+        if not request.content:
+            return google_error(400, "mediaBodyRequired", "The request has no image.")
+        video.thumbnail = request.content
+        return httpx.Response(200, json={"kind": "youtube#thumbnailSetResponse", "items": []})
+
+    def _own_video(self, youtube_id: str, channel: FakeChannel | None) -> FakeVideo | None:
+        video = self.videos.get(youtube_id)
+        if video is None or channel is None or video.channel_id != channel.channel_id:
+            return None
+        return video
+
+    def _captions_list(self, request: httpx.Request, channel: FakeChannel | None) -> httpx.Response:
+        youtube_id = request.url.params.get("videoId", "")
+        if self._own_video(youtube_id, channel) is None:
+            return google_error(404, "videoNotFound", "The video cannot be found.")
+        items = [c.resource() for c in self.captions.values() if c.youtube_id == youtube_id]
+        return httpx.Response(200, json={"kind": "youtube#captionListResponse", "items": items})
+
+    def _captions_insert(
+        self, request: httpx.Request, channel: FakeChannel | None
+    ) -> httpx.Response:
+        metadata, content = _multipart(request)
+        snippet = metadata.get("snippet")
+        writable = {"videoId", "language", "name", "isDraft"}
+        if not isinstance(snippet, dict) or set(snippet) - writable:
+            return google_error(400, "invalidMetadata", "The request contains invalid metadata.")
+        youtube_id = str(snippet.get("videoId", ""))
+        if self._own_video(youtube_id, channel) is None:
+            return google_error(404, "videoNotFound", "The video cannot be found.")
+        if youtube_id in self.refuse_captions:
+            return google_error(400, self.refuse_captions[youtube_id], "The captions were refused.")
+        caption = FakeCaption(
+            f"caption-{len(self.captions) + 1}", youtube_id, str(snippet["language"]), content
+        )
+        self.captions[caption.caption_id] = caption
+        return httpx.Response(200, json=caption.resource())
+
+    def _captions_update(
+        self, request: httpx.Request, channel: FakeChannel | None
+    ) -> httpx.Response:
+        metadata, content = _multipart(request)
+        caption = self.captions.get(str(metadata.get("id", "")))
+        if caption is None or self._own_video(caption.youtube_id, channel) is None:
+            return google_error(404, "captionNotFound", "The caption track cannot be found.")
+        if caption.youtube_id in self.refuse_captions:
+            reason = self.refuse_captions[caption.youtube_id]
+            return google_error(400, reason, "The captions were refused.")
+        if caption.track_kind == "asr":
+            return google_error(403, "forbidden", "Automatic captions cannot be updated.")
+        caption.content = content
+        return httpx.Response(200, json=caption.resource())
+
+    def _captions_delete(
+        self, request: httpx.Request, channel: FakeChannel | None
+    ) -> httpx.Response:
+        caption = self.captions.get(request.url.params.get("id", ""))
+        if caption is None or self._own_video(caption.youtube_id, channel) is None:
+            return google_error(404, "captionNotFound", "The caption track cannot be found.")
+        del self.captions[caption.caption_id]
+        return httpx.Response(204)
+
+
+def _multipart(request: httpx.Request) -> tuple[dict[str, object], bytes]:
+    """Return the JSON metadata and the file of a multipart/related upload."""
+    header = f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode()
+    message = email.message_from_bytes(header + request.content)
+    metadata, file = cast("list[email.message.Message]", message.get_payload())
+    content = cast("bytes", file.get_payload(decode=True))
+    return json.loads(cast("bytes", metadata.get_payload(decode=True))), content
 
 
 def _replaced_snippet(

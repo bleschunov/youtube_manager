@@ -3,6 +3,8 @@
 Get a `YouTube` through `connect`, which verifies the channel before anything else is sent.
 """
 
+import json
+import secrets
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import batched
@@ -13,7 +15,7 @@ from pydantic.alias_generators import to_camel
 
 from youtube_manager import oauth
 from youtube_manager.errors import UserError
-from youtube_manager.managed import ManagedFields
+from youtube_manager.managed import ObservableFields
 
 if TYPE_CHECKING:
     import httpx
@@ -21,6 +23,8 @@ if TYPE_CHECKING:
     from youtube_manager.credentials import Credentials
 
 API = "https://www.googleapis.com/youtube/v3"
+# Requests that carry a file, such as a cover, go to the upload endpoint.
+UPLOAD_API = "https://www.googleapis.com/upload/youtube/v3"
 # The most IDs videos.list takes, and the largest page playlistItems.list returns.
 PAGE_SIZE = 50
 VIDEO_PARTS = "snippet,status,contentDetails"
@@ -43,7 +47,7 @@ class ObservedVideo:
     """What YouTube reports about one upload."""
 
     youtube_id: str
-    fields: ManagedFields
+    fields: ObservableFields
     duration: timedelta
     published_on: date
 
@@ -85,7 +89,7 @@ class _Video(_ApiModel):
     def observed(self) -> ObservedVideo:
         snippet, status = self.snippet, self.status
         made_for_kids = status.self_declared_made_for_kids
-        fields = ManagedFields(
+        fields = ObservableFields(
             title=snippet.title,
             description=snippet.description,
             tags=snippet.tags,
@@ -114,6 +118,28 @@ class _StatusOnly(_ApiModel):
 
 class _StatusList(_ApiModel):
     items: list[_StatusOnly]
+
+
+@dataclass(frozen=True)
+class CaptionTrack:
+    """A captions track of an upload."""
+
+    caption_id: str
+    language: str
+
+
+class _CaptionSnippet(_ApiModel):
+    language: str
+    track_kind: str
+
+
+class _Caption(_ApiModel):
+    id: str
+    snippet: _CaptionSnippet
+
+
+class _CaptionList(_ApiModel):
+    items: list[_Caption]
 
 
 class _PlaylistItemDetails(_ApiModel):
@@ -181,7 +207,7 @@ class YouTube:
             observed += [video.observed() for video in found.items]
         return observed
 
-    def update(self, youtube_id: str, fields: ManagedFields, now: datetime) -> None:
+    def update(self, youtube_id: str, fields: ObservableFields, now: datetime) -> None:
         """Make YouTube hold the given fields for an upload (videos.update, 50 units).
 
         A public video with a release time still ahead is sent as private with that time, so
@@ -200,6 +226,70 @@ class YouTube:
         if response.is_error:
             raise _error(response)
 
+    def set_thumbnail(self, youtube_id: str, content: bytes, media_type: str) -> None:
+        """Make an image the upload's cover (thumbnails.set, 50 units)."""
+        response = self._http.post(
+            f"{UPLOAD_API}/thumbnails/set",
+            params={"videoId": youtube_id, "uploadType": "media"},
+            content=content,
+            headers=self._headers | {"Content-Type": media_type},
+        )
+        if response.is_error:
+            raise _error(response)
+
+    def caption_tracks(self, youtube_id: str) -> list[CaptionTrack]:
+        """Return the upload's standard captions tracks (captions.list, 50 units).
+
+        Automatic (ASR) and forced tracks are not the tool's and are left out.
+        """
+        found = self._get_as(_CaptionList, "captions", part="snippet", videoId=youtube_id)
+        return [
+            CaptionTrack(item.id, item.snippet.language)
+            for item in found.items
+            if item.snippet.track_kind.lower() == "standard"
+        ]
+
+    def insert_captions(self, youtube_id: str, language: str, content: bytes) -> None:
+        """Add a captions track to an upload (captions.insert, 400 units)."""
+        snippet = {"videoId": youtube_id, "language": language, "name": "", "isDraft": False}
+        self._send_file("POST", "captions", {"snippet": snippet}, content)
+
+    def update_captions(self, caption_id: str, content: bytes) -> None:
+        """Replace the file of a captions track (captions.update, 450 units)."""
+        metadata: dict[str, object] = {"id": caption_id, "snippet": {"isDraft": False}}
+        self._send_file("PUT", "captions", metadata, content)
+
+    def delete_captions(self, caption_id: str) -> None:
+        """Delete a captions track (captions.delete, 50 units)."""
+        response = self._http.delete(
+            f"{API}/captions", params={"id": caption_id}, headers=self._headers
+        )
+        if response.is_error:
+            raise _error(response)
+
+    def _send_file(
+        self, method: str, resource: str, metadata: dict[str, object], content: bytes
+    ) -> None:
+        boundary = f"youtube-manager-{secrets.token_hex(8)}"
+        body = b"".join(
+            [
+                f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(),
+                json.dumps(metadata).encode(),
+                f"\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n".encode(),
+                content,
+                f"\r\n--{boundary}--\r\n".encode(),
+            ]
+        )
+        response = self._http.request(
+            method,
+            f"{UPLOAD_API}/{resource}",
+            params={"part": "snippet", "uploadType": "multipart"},
+            content=body,
+            headers=self._headers | {"Content-Type": f"multipart/related; boundary={boundary}"},
+        )
+        if response.is_error:
+            raise _error(response)
+
     def _get_as[M: BaseModel](self, model: type[M], resource: str, **params: str) -> M:
         return model.model_validate(self._get(resource, **params))
 
@@ -211,7 +301,7 @@ class YouTube:
         return data
 
 
-def _snippet(fields: ManagedFields) -> dict[str, object]:
+def _snippet(fields: ObservableFields) -> dict[str, object]:
     snippet: dict[str, object] = {
         "title": fields.title,
         "description": fields.description,
@@ -225,7 +315,7 @@ def _snippet(fields: ManagedFields) -> dict[str, object]:
     return snippet
 
 
-def _status(fields: ManagedFields, now: datetime) -> dict[str, object]:
+def _status(fields: ObservableFields, now: datetime) -> dict[str, object]:
     status: dict[str, object] = {"privacyStatus": fields.access}
     if fields.access == "public" and fields.release_at is not None and fields.release_at > now:
         status = {"privacyStatus": "private", "publishAt": fields.release_at.isoformat()}

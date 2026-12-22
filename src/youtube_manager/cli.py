@@ -356,6 +356,7 @@ def _configure_apply(parser: argparse.ArgumentParser) -> None:
         metavar="VIDEO_ID",
         help="apply only this video's changes; repeat for more",
     )
+    _add_media_root(parser)
 
 
 def _run_apply(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
@@ -367,7 +368,9 @@ def _run_apply(args: argparse.Namespace, repo: Repository, services: Services) -
         raise UserError(msg)
     with services.http() as http:
         session = youtube.connect(http, credentials.load(channel_id), channel_id)
-        result = applier.apply(repo, session, plan, datetime.now(UTC), args.videos)
+        media = open_media_store(args.media_root)
+        now = datetime.now(UTC)
+        result = applier.apply(repo, session, plan, now, media=media, chosen=args.videos)
     lines = [f"applied {video_id}" for video_id in result.applied]
     lines += [f"failed {video_id}: {error}" for video_id, error in result.failed.items()]
     lines += [f"not attempted {video_id}" for video_id in result.not_attempted]

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from youtube_manager import last_applied, manifest as manifest_schema
+from youtube_manager import last_applied, managed, manifest as manifest_schema
 from youtube_manager.store import write_atomically, write_json
 
 if TYPE_CHECKING:
@@ -178,10 +178,28 @@ def _fill_from(
         return manifest
     filled = manifest.model_copy(update=update)
     repo.write_manifest(filled)
+    _record_applied(repo, filled)
     result.filled += [
         Fill(manifest.video_id, name, record.source) for name in update if name != "active_cover"
     ]
     return filled
+
+
+def _record_applied(repo: Repository, manifest: manifest_schema.Manifest) -> None:
+    """Record filled covers and captions as applied: they are what the upload went out with.
+
+    YouTube does not return either, so without this the plan after import would upload them.
+    """
+    state = last_applied.read(repo, manifest.video_id)
+    if state is None:
+        return
+    cover = None if manifest.active_cover is None else manifest.covers[manifest.active_cover]
+    captions = {
+        track.language: managed.checksum(repo.text_file(manifest.video_id, track.file).read_bytes())
+        for track in manifest.captions
+    }
+    applied = {"cover": cover.sha256 if cover else state.cover, "captions": captions}
+    last_applied.write(repo, manifest.video_id, state.model_copy(update=applied))
 
 
 def _copy_captions(
