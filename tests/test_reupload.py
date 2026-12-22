@@ -105,6 +105,17 @@ def test_a_reupload_is_refused_without_a_reason_or_an_upload_to_replace(
     assert connected.modifying_requests() == []
 
 
+def test_a_reupload_with_a_blank_reason_is_refused_as_missing_one(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    _uploaded(cli, connected, tmp_path)
+
+    result = cli("plan", "--reupload", "pervyy-serf", "--reason", "   ")
+
+    assert result.exit_code == 1
+    assert "--reupload needs --reason" in result.err
+
+
 def test_a_second_reupload_keeps_every_earlier_upload_in_order(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:

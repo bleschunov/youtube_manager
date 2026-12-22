@@ -366,7 +366,7 @@ def _configure_plan(parser: argparse.ArgumentParser) -> None:
 
 def _run_plan(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
     reuploads: list[str] = args.reuploads or []
-    reason: str | None = args.reason.strip() if args.reason else None
+    reason: str | None = (args.reason or "").strip() or None
     if reuploads and reason is None:
         msg = "--reupload needs --reason: say why the video is uploaded again"
         raise UserError(msg)
