@@ -258,3 +258,25 @@ def test_covers_and_captions_filled_by_import_count_as_applied(
 
     assert _changes(cli) == []
     assert connected.modifying_requests() == []
+
+
+def test_cover_and_captions_never_drift_so_resolve_refuses_them(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    video = _upload(connected)
+    _import(cli)
+    media = tmp_path / "media"
+    cover = _cover(media, "one.jpg", COVER)
+    _edit(cli, "pervyy-serf", covers=[cover], captions=[_captions(cli, "ru", SRT)], active_cover=0)
+    assert cli("apply", _plan(cli, tmp_path), "--media-root", str(media)).exit_code == 0
+    video.snippet["title"] = "Правка в Studio"
+    video.thumbnail = b"set in Studio"
+    connected.captions.clear()
+
+    for name in ("cover", "captions"):
+        result = cli("resolve", "pervyy-serf", name, "--accept")
+
+        assert result.exit_code == 1
+        assert result.err == f"error: pervyy-serf has no drift in: {name}\n"
+    assert cli.read_manifest("pervyy-serf")["covers"] == [cover]
+    assert _changes(cli) == [("pervyy-serf", "title", "drift")]
