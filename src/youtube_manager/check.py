@@ -39,35 +39,47 @@ class Report:
 
 @dataclass(frozen=True)
 class _Known:
-    """What manifests may refer to: the other videos and the shared sources."""
+    """What manifests may refer to: the other videos, their finished files and the sources."""
 
     videos: frozenset[str]
     sources: dict[str, Source]
+    finished_files: dict[str, str]
 
 
 def check(repo: Repository, media: MediaStore) -> Report:
     """Check the data repository; problems are sorted by video and field."""
     sources, errors = sources_list.parse(repo.read_sources_text())
     report = Report(errors=errors)
-    known = _Known(frozenset(repo.video_ids()), sources)
-    for video in sorted(known.videos):
-        _check_video(repo, media, video, known, report)
+    parsed = {
+        video: manifest_schema.parse(video, repo.read_manifest_text(video))
+        for video in sorted(repo.video_ids())
+    }
+    finished = {
+        video: manifest.finished_file.path
+        for video, manifest in parsed.items()
+        if not isinstance(manifest, list) and manifest.finished_file is not None
+    }
+    known = _Known(frozenset(parsed), sources, finished)
+    for video, manifest in parsed.items():
+        if isinstance(manifest, list):
+            report.errors.extend(manifest)
+        else:
+            report.errors.extend(_check_video(repo, video, manifest, known))
+            _check_files(media, video, manifest, report)
     report.errors.sort()
     report.skipped.sort()
     return report
 
 
-def _check_video(
-    repo: Repository, media: MediaStore, video: str, known: _Known, report: Report
-) -> None:
-    parsed = manifest_schema.parse(video, repo.read_manifest_text(video))
-    if isinstance(parsed, list):
-        report.errors.extend(parsed)
-        return
-    report.errors.extend(problem for rule in RULES for problem in rule(repo, video, parsed))
+def _check_video(repo: Repository, video: str, parsed: Manifest, known: _Known) -> list[Problem]:
+    problems = [problem for rule in RULES for problem in rule(repo, video, parsed)]
     # Origins and the timeline refer to other videos and the shared sources, beyond one manifest.
-    report.errors.extend(_check_origins(video, parsed, known))
-    report.errors.extend(_check_timeline(repo, video, parsed, known))
+    problems += _check_origins(video, parsed, known)
+    problems += _check_timeline(repo, video, parsed, known)
+    return problems
+
+
+def _check_files(media: MediaStore, video: str, parsed: Manifest, report: Report) -> None:
     files = {f"covers.{index}": cover for index, cover in enumerate(parsed.covers)}
     if parsed.finished_file is not None:
         files["finished_file"] = parsed.finished_file
@@ -102,11 +114,19 @@ def _check_timeline(
     path = repo.text_file(video, manifest.timeline)
     if not path.is_file():
         return [Problem(video, "timeline", "file does not exist")]
-    listed = {timeline.normalise(asset.path) for asset in manifest.assets} | {
-        timeline.normalise(known.sources[origin.source].path)
-        for origin in manifest.origins
-        if origin.source in known.sources
-    }
+    listed = (
+        {timeline.normalise(asset.path) for asset in manifest.assets}
+        | {
+            timeline.normalise(known.sources[origin.source].path)
+            for origin in manifest.origins
+            if origin.source in known.sources
+        }
+        | {
+            timeline.normalise(known.finished_files[origin.video])
+            for origin in manifest.origins
+            if origin.video in known.finished_files
+        }
+    )
     try:
         used = timeline.used_files(path.read_text(encoding="utf-8"))
     except timeline.TimelineError as error:

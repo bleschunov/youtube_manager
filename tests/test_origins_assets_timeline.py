@@ -319,3 +319,12 @@ def test_timeline_paths_match_listed_paths_however_they_are_encoded(cli: Cli) ->
     _write_timeline(cli, video, [_clip(_file(quote("sources/пляж.mov"))), _clip(_file(nfd))])
 
     assert _errors(cli) == []
+
+
+def test_a_timeline_may_use_the_finished_file_of_an_origin_video(cli: Cli) -> None:
+    finished = {"path": "finished/pervyy-serf.mp4", "sha256": "0" * 64}
+    _new_video(cli, "первый", "серф", finished_file=finished)
+    short = _new_video(cli, "шортс", "волна", origins=[{"video": "pervyy-serf"}])
+    _write_timeline(cli, short, [_clip(_file("finished/pervyy-serf.mp4"))])
+
+    assert _errors(cli) == []
