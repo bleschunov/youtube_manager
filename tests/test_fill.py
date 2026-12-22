@@ -178,20 +178,68 @@ def test_api_values_win_over_old_metadata_and_disagreements_are_reported(
 YOUTUBE = "YouTube and YouTube Music"
 PLAYLIST_CSV = "Video ID,Playlist Video Creation Timestamp,Video Title\naaaaaaaaaa1,2020,Другое\n"
 COMMENTS_CSV = "Comment ID,Channel ID,Video ID,Comment Text\nc1,UC1,aaaaaaaaaa1,Класс\n"
+VIDEOS_HEAD = (
+    "Video ID,Approx Duration (ms),Video Audio Language,Video Category,"
+    "Video Description (Original),Video Description (Original) Language,Channel ID,"
+    "Tag 1,Tag 2,Tag 3,Video Title (Original),Video Title (Original) Language,Privacy,"
+    "Video State,Video Create Timestamp"
+)
 TAKEOUT_CSV = (
-    "Video ID,Approx Duration (ms),Video Title (Original),Video Description (Original),"
-    "Privacy,Thumbnail URL\n"
-    "aaaaaaaaaa1,600000,Первый серф,Старое описание,public,https://i.ytimg.com/vi/aaaaaaaaaa1/x.jpg\n"
-    "aaaaaaaaaa2,45000,Волна,,public,https://i.ytimg.com/vi/aaaaaaaaaa2/x.jpg\n"
+    f"{VIDEOS_HEAD}\n"
+    "aaaaaaaaaa1,600000,ru,Travel,,,UC1,,,,Первый серф,ru,Public,Processed,"
+    "2020-01-01T10:00:00+00:00\n"
 )
 
 
-def test_takeout_gives_thumbnail_urls_and_its_disagreements_are_reported(
+def test_takeout_videos_tables_are_compared_with_the_api_and_the_rest_left_alone(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
-    _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"), ("aaaaaaaaaa2", "Волна"))
+    connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф").snippet |= {
+        "description": "Едем на океан.\nВолны.",
+        "tags": ["серф", "океан"],
+    }
+    _imported(cli, connected, ("aaaaaaaaaa2", "Волна"), ("aaaaaaaaaa3", "Ветер"))
     takeout = tmp_path / "Takeout"
-    _write(takeout, f"{YOUTUBE}/video metadata/videos.csv", "\ufeff" + TAKEOUT_CSV)
+    metadata = f"{YOUTUBE}/video metadata"
+    # CSV line ends, a BOM and another tag order are no disagreement.
+    _write(
+        takeout,
+        f"{metadata}/videos.csv",
+        f"\ufeff{VIDEOS_HEAD}\r\n"
+        'aaaaaaaaaa1,600000,ru,Travel,"Едем на океан.\r\nВолны.",ru,UC1,океан,серф,,'
+        "Первый серф,ru,Public,Processed,2020-01-01T10:00:00+00:00\r\n",
+    )
+    # A split table's parts hold other columns.
+    _write(
+        takeout,
+        f"{metadata}/videos(1).csv",
+        "Video ID,Video Category,Video Description (Original),Channel ID,Tag 1,"
+        "Video Title (Original),Privacy,Video State,Video Create Timestamp,"
+        "Video Publish Timestamp\n"
+        "aaaaaaaaaa2,People,Старое описание,UC1,волна,Волна старая,Private,Uploaded,"
+        "2020-01-02T10:00:00+00:00,2020-01-03T10:00:00+00:00\n",
+    )
+    # Video texts come second: they never override the videos tables.
+    _write(
+        takeout,
+        f"{metadata}/video texts.csv",
+        "Video ID,Video Text Create Timestamp,Video Description Text Segments 1,"
+        "Video Title Text Segments 1,Video Title Text Segments 2,Video Text Update Timestamp\n"
+        "aaaaaaaaaa1,2020,Другое,Другой ,заголовок,2020\n"
+        "aaaaaaaaaa3,2020,Другое,Ветер ,утром,2020\n",
+    )
+    # Recordings hold location data: known, and never read.
+    _write(
+        takeout,
+        f"{metadata}/video recordings.csv",
+        "Video ID,Video Recording Date,Video Recording Altitude,Latitude,Longitude\n"
+        "aaaaaaaaaa1,2020-01-01,10,1.5,2.5\n",
+    )
+    _write(
+        takeout,
+        f"{metadata}/video recordings(1).csv",
+        "Video ID,Video Recording Altitude,Latitude,Longitude\naaaaaaaaaa2,10,1.5,2.5\n",
+    )
     # Other folders hold CSVs with video IDs too; they are not video metadata.
     _write(takeout, f"{YOUTUBE}/playlists/Серфинг-videos.csv", PLAYLIST_CSV)
     _write(takeout, f"{YOUTUBE}/comments/comments.csv", COMMENTS_CSV)
@@ -200,24 +248,76 @@ def test_takeout_gives_thumbnail_urls_and_its_disagreements_are_reported(
 
     data = _fill(cli, "--takeout", str(takeout))
 
-    source = f"{YOUTUBE}/video metadata/videos.csv"
+    later = f"{metadata}/videos(1).csv"
     assert data["disagreements"] == [
         {
-            "video_id": "pervyy-serf",
+            "video_id": "volna",
+            "field": "title",
+            "kept": "Волна",
+            "other": "Волна старая",
+            "source": later,
+        },
+        {
+            "video_id": "volna",
             "field": "description",
             "kept": "",
             "other": "Старое описание",
+            "source": later,
+        },
+        {"video_id": "volna", "field": "tags", "kept": [], "other": ["волна"], "source": later},
+        {
+            "video_id": "veter",
+            "field": "title",
+            "kept": "Ветер",
+            "other": "Ветер утром",
+            "source": f"{metadata}/video texts.csv",
+        },
+    ]
+    assert data["unread"] == []
+    assert data["filled"] == []
+    assert _tree(takeout) == before
+
+
+def test_takeout_audio_language_fills_an_empty_one_and_reports_another(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    for youtube_id, title in (("aaaaaaaaaa1", "Первый серф"), ("aaaaaaaaaa3", "Ветер")):
+        del connected.add_video(CHANNEL, youtube_id, title=title).snippet["defaultAudioLanguage"]
+    _imported(cli, connected, ("aaaaaaaaaa2", "Волна"))
+    takeout = tmp_path / "Takeout"
+    rows = [
+        ("aaaaaaaaaa1", "ru", "Первый серф"),
+        ("aaaaaaaaaa2", "en", "Волна"),
+        ("aaaaaaaaaa3", "Russian", "Ветер"),
+    ]
+    _write(
+        takeout,
+        f"{YOUTUBE}/video metadata/videos.csv",
+        "Video ID,Video Audio Language,Video Title (Original)\n"
+        + "".join(f"{youtube_id},{language},{title}\n" for youtube_id, language, title in rows),
+    )
+
+    data = _fill(cli, "--takeout", str(takeout))
+
+    source = f"{YOUTUBE}/video metadata/videos.csv"
+    assert data["filled"] == [
+        {"video_id": "pervyy-serf", "field": "default_audio_language", "source": source}
+    ]
+    assert cli.read_manifest("pervyy-serf")["default_audio_language"] == "ru"
+    assert data["disagreements"] == [
+        {
+            "video_id": "volna",
+            "field": "default_audio_language",
+            "kept": "ru",
+            "other": "en",
             "source": source,
         }
     ]
-    assert data["unread"] == []
-    missing = data["lacking"]
-    assert isinstance(missing, list)
-    assert [item["thumbnail_url"] for item in missing] == [
-        "https://i.ytimg.com/vi/aaaaaaaaaa1/x.jpg",
-        "https://i.ytimg.com/vi/aaaaaaaaaa2/x.jpg",
+    assert cli.read_manifest("volna")["default_audio_language"] == "ru"
+    assert data["unread"] == [
+        {"source": source, "problem": "Video Audio Language Russian is not a language code"}
     ]
-    assert _tree(takeout) == before
+    assert cli.read_manifest("veter")["default_audio_language"] is None
 
 
 def test_a_takeout_without_video_metadata_is_reported_not_guessed(
@@ -233,30 +333,33 @@ def test_a_takeout_without_video_metadata_is_reported_not_guessed(
     assert data["unread"] == [
         {
             "source": str(takeout),
-            "problem": f"holds no {YOUTUBE}/video metadata/*.csv with a known video ID column",
+            "problem": f"holds no {YOUTUBE}/video metadata/videos*.csv with a Video ID column",
         }
     ]
 
 
-def test_a_video_metadata_table_without_a_known_video_id_column_is_reported_with_its_columns(
+def test_video_metadata_tables_without_a_video_id_column_or_unknown_are_reported(
     cli: Cli, connected: FakeYouTube, tmp_path: Path
 ) -> None:
     _imported(cli, connected, ("aaaaaaaaaa1", "Первый серф"), ("aaaaaaaaaa2", "Волна"))
     takeout = tmp_path / "Takeout"
-    _write(takeout, f"{YOUTUBE}/video metadata/videos.csv", TAKEOUT_CSV)
-    _write(takeout, f"{YOUTUBE}/video metadata/video recordings.csv", "Clip,Place\nx,Бали\n")
-    _write(takeout, f"{YOUTUBE}/video metadata/video texts.csv", "")
+    metadata = f"{YOUTUBE}/video metadata"
+    _write(takeout, f"{metadata}/videos.csv", TAKEOUT_CSV)
+    _write(takeout, f"{metadata}/videos(1).csv", "Clip,Place\nx,Бали\n")
+    _write(takeout, f"{metadata}/video texts.csv", "")
+    _write(takeout, f"{metadata}/video ideas.csv", "Video ID\naaaaaaaaaa1\n")
 
     data = _fill(cli, "--takeout", str(takeout))
 
     assert data["unread"] == [
+        {"source": f"{metadata}/video ideas.csv", "problem": "is not a known video metadata table"},
         {
-            "source": f"{YOUTUBE}/video metadata/video recordings.csv",
-            "problem": "has no known video ID column; its columns: Clip, Place",
+            "source": f"{metadata}/videos(1).csv",
+            "problem": "has no Video ID column; its columns: Clip, Place",
         },
         {
-            "source": f"{YOUTUBE}/video metadata/video texts.csv",
-            "problem": "has no known video ID column; its columns: none",
+            "source": f"{metadata}/video texts.csv",
+            "problem": "has no Video ID column; its columns: none",
         },
     ]
 
@@ -510,7 +613,7 @@ def test_unreadable_captions_and_tables_are_reported(
     _write(old, "a.json", {"youtube_id": "aaaaaaaaaa1", "captions": "absent.srt"})
     takeout = tmp_path / "Takeout"
     _write(takeout, f"{YOUTUBE}/video metadata/videos.csv", "Video ID\naaaaaaaaaa1\n")
-    table = takeout / YOUTUBE / "video metadata" / "broken.csv"
+    table = takeout / YOUTUBE / "video metadata" / "videos(1).csv"
     table.write_bytes(b"Video ID\n\xff\xfe\n")
 
     data = _fill(cli, "--metadata", str(old), "--takeout", str(takeout))
@@ -518,7 +621,7 @@ def test_unreadable_captions_and_tables_are_reported(
     unread = data["unread"]
     assert isinstance(unread, list)
     assert [(item["source"], item["problem"].split(":")[0]) for item in unread] == [
-        (f"{YOUTUBE}/video metadata/broken.csv", "is not CSV"),
+        (f"{YOUTUBE}/video metadata/videos(1).csv", "is not CSV"),
         ("a.json", "cannot read absent.srt"),
     ]
     filled = data["filled"]

@@ -20,39 +20,34 @@ from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from youtube_manager import last_applied, managed, manifest as manifest_schema
 from youtube_manager.matching import VIDEO_SUFFIXES
 from youtube_manager.store import write_atomically, write_json
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from youtube_manager.media import MediaStore
     from youtube_manager.store import Repository
 
 LACKING = "import/lacking.json"
 DEFAULT_CAPTIONS_LANGUAGE = "ru"
-# Takeout names its folders, files and possibly its columns in the account's language, so its
-# video metadata is found by its columns. Known names, lowercased, map to old metadata keys.
+# Takeout splits each video metadata table into parts with different column sets, such as
+# `videos.csv` and `videos(1).csv`; a video's row lies in one part, found by its `Video ID`.
+# `videos` gives title, description, tags (spread over `Tag k` columns) and audio language.
+# `video texts` only gives the titles of videos `videos` lacks, as its description segments do
+# not rebuild the description. `video recordings` holds location data and is never read.
+TAKEOUT_TABLE = re.compile(r"^(videos|video texts|video recordings)(?:\(\d+\))?\.csv$")
+VIDEO_ID = "Video ID"
 TAKEOUT_COLUMNS = {
-    "youtube_id": ("video id", "идентификатор видео", "id видео"),
-    "title": (
-        "video title (original)",
-        "video title",
-        "название видео (оригинал)",
-        "название видео",
-    ),
-    "description": (
-        "video description (original)",
-        "video description",
-        "описание видео (оригинал)",
-        "описание видео",
-    ),
-    "tags": ("tags", "tag", "video tags", "теги", "тег"),
-    "thumbnail_url": ("thumbnail url", "url значка", "значок видео"),
+    "title": "Video Title (Original)",
+    "description": "Video Description (Original)",
+    "default_audio_language": "Video Audio Language",
 }
+TAG_COLUMN = re.compile(r"^Tag (\d+)$")
+TITLE_SEGMENT = re.compile(r"^Video Title Text Segments (\d+)$")
 # Takeout keeps the video metadata tables in `YouTube and YouTube Music/video metadata/`;
 # other folders (playlists, comments, channels) hold CSVs with video IDs that are not about it.
 TAKEOUT_FOLDER = "YouTube and YouTube Music"
@@ -61,6 +56,7 @@ TAKEOUT_METADATA = "video metadata"
 # `_`, and repeated titles get a counter before the extension, as in `X.mp4`, `X(1).mp4`.
 TAKEOUT_VIDEOS = "videos"
 NOT_IN_FILE_NAMES = re.compile(r'[\\/:*?"<>|]')
+LANGUAGE: TypeAdapter[str] = TypeAdapter(manifest_schema.Language)
 type Lack = Literal["cover", "captions", "finished_file"]
 
 
@@ -199,6 +195,7 @@ def _fill_from(
     old_name = _text(record.data, "old_name", "name")
     if manifest.old_name is None and old_name:
         update["old_name"] = old_name
+    update |= _audio_language(manifest, record, result)
     if not manifest.captions:
         update |= _copy_captions(repo, manifest.video_id, record, result)
     if manifest.transcript_file is None:
@@ -214,6 +211,30 @@ def _fill_from(
         Fill(manifest.video_id, name, record.source) for name in update if name != "active_cover"
     ]
     return filled
+
+
+def _audio_language(
+    manifest: manifest_schema.Manifest, record: _Record, result: Filled
+) -> dict[str, object]:
+    """Fill an empty audio language; report one that differs from the manifest's."""
+    language = _text(record.data, "default_audio_language")
+    if language is None:
+        return {}
+    try:
+        LANGUAGE.validate_python(language)
+    except ValidationError:
+        problem = f"{TAKEOUT_COLUMNS['default_audio_language']} {language} is not a language code"
+        result.unread.append(Unread(record.source, problem))
+        return {}
+    kept = manifest.default_audio_language
+    if kept is None:
+        return {"default_audio_language": language}
+    if kept != language:
+        field = "default_audio_language"
+        result.disagreements.append(
+            Disagreement(manifest.video_id, field, kept, language, record.source)
+        )
+    return {}
 
 
 def _finished_from_takeout(
@@ -295,15 +316,20 @@ def _compare(repo: Repository, video_id: str, record: _Record, result: Filled) -
     description = _text(record.data, "description")
     tags = _tags(record.data.get("tags"))
     differing: list[tuple[str, object, object]] = []
-    if title is not None and title.strip() != api.title.strip():
+    if title is not None and _plain(title) != _plain(api.title):
         differing.append(("title", api.title, title))
-    if description is not None and description.strip() != api.description.strip():
+    if description is not None and _plain(description) != _plain(api.description):
         differing.append(("description", api.description, description))
     if tags is not None and set(tags) != set(api.tags):
         differing.append(("tags", api.tags, tags))
     result.disagreements += [
         Disagreement(video_id, name, kept, other, record.source) for name, kept, other in differing
     ]
+
+
+def _plain(text: str) -> str:
+    """Return text as compared: CSV line ends and surrounding whitespace do not count."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def _tags(value: object) -> list[str] | None:
@@ -327,36 +353,70 @@ def _lacking(manifest: manifest_schema.Manifest) -> list[Lack]:
 
 
 def _takeout(root: Path, unread: list[Unread]) -> Iterator[_Record]:
-    """Yield a record per row of every video metadata table, found by its video ID column."""
-    found = False
-    tables = root.rglob(f"{TAKEOUT_METADATA}/*.csv") if root.is_dir() else []
-    for path in sorted(tables):
+    """Yield a record per video in the `videos` tables, then per video only `video texts` has."""
+    parts: dict[str, list[Path]] = defaultdict(list)
+    files = root.rglob(f"{TAKEOUT_METADATA}/*.csv") if root.is_dir() else []
+    for path in sorted(files):
+        match = TAKEOUT_TABLE.match(path.name)
+        if match is None:
+            source = path.relative_to(root).as_posix()
+            unread.append(Unread(source, "is not a known video metadata table"))
+            continue
+        parts[match[1]].append(path)
+    videos = _takeout_table(root, parts["videos"], _video_fields, unread)
+    if not videos:
+        problem = f"holds no {TAKEOUT_FOLDER}/{TAKEOUT_METADATA}/videos*.csv with a Video ID column"
+        unread.append(Unread(str(root), problem))
+    texts = _takeout_table(root, parts["video texts"], _text_fields, unread)
+    yield from videos.values()
+    yield from (record for youtube_id, record in texts.items() if youtube_id not in videos)
+
+
+def _takeout_table(
+    root: Path,
+    parts: list[Path],
+    fields: Callable[[dict[str, str]], dict[str, object]],
+    unread: list[Unread],
+) -> dict[str, _Record]:
+    """Return a record per video ID across the parts of one table, the first part's winning."""
+    records: dict[str, _Record] = {}
+    for path in parts:
         source = path.relative_to(root).as_posix()
         try:
             with path.open(encoding="utf-8-sig", newline="") as stream:
                 reader = csv.DictReader(stream)
-                headers = list(reader.fieldnames or [])
-                rows = list(reader)
+                headers = [name.strip() for name in reader.fieldnames or []]
+                rows = [
+                    {name.strip(): value or "" for name, value in row.items() if name}
+                    for row in reader
+                ]
         except (OSError, UnicodeDecodeError, csv.Error) as error:
             unread.append(Unread(source, f"is not CSV: {error}"))
             continue
-        columns = {name.strip().lower(): name for name in headers}
-        keys = {
-            key: columns[next(alias for alias in aliases if alias in columns)]
-            for key, aliases in TAKEOUT_COLUMNS.items()
-            if any(alias in columns for alias in aliases)
-        }
-        if "youtube_id" not in keys:
+        if VIDEO_ID not in headers:
             names = ", ".join(headers) or "none"
-            unread.append(Unread(source, f"has no known video ID column; its columns: {names}"))
+            unread.append(Unread(source, f"has no {VIDEO_ID} column; its columns: {names}"))
             continue
-        found = True
         for row in rows:
-            data: dict[str, object] = {key: row.get(column) or "" for key, column in keys.items()}
-            yield _Record(data, source, path.parent)
-    if not found:
-        problem = f"holds no {TAKEOUT_FOLDER}/{TAKEOUT_METADATA}/*.csv with a known video ID column"
-        unread.append(Unread(str(root), problem))
+            data = {"youtube_id": row[VIDEO_ID]} | fields(row)
+            records.setdefault(row[VIDEO_ID], _Record(data, source, path.parent))
+    return records
+
+
+def _video_fields(row: dict[str, str]) -> dict[str, object]:
+    data: dict[str, object] = {key: row.get(column, "") for key, column in TAKEOUT_COLUMNS.items()}
+    data["tags"] = [row[name] for name in _numbered(row, TAG_COLUMN) if row[name].strip()]
+    return data
+
+
+def _text_fields(row: dict[str, str]) -> dict[str, object]:
+    return {"title": "".join(row[name] for name in _numbered(row, TITLE_SEGMENT))}
+
+
+def _numbered(row: dict[str, str], pattern: re.Pattern[str]) -> list[str]:
+    """Return the row's columns that the pattern numbers, in the order of their numbers."""
+    matches = [(match, name) for name in row if (match := pattern.match(name))]
+    return [name for match, name in sorted(matches, key=lambda pair: int(pair[0][1]))]
 
 
 def _takeout_videos(root: Path) -> dict[str, list[str]]:
