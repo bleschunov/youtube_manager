@@ -7,6 +7,8 @@ pending change, YouTube differing from it is drift, both differing in different 
 
 from typing import TYPE_CHECKING, Literal
 
+from pydantic import ValidationError
+
 from youtube_manager.managed import ManagedFields
 from youtube_manager.store import write_json
 
@@ -29,3 +31,14 @@ def write(repo: Repository, video_id: str, state: LastApplied) -> None:
     data = state.model_dump(mode="json")
     header = {key: data.pop(key) for key in ("format_version", "youtube_id")}
     write_json(repo.text_file(video_id, LAST_APPLIED_FILE), header | data)
+
+
+def read(repo: Repository, video_id: str) -> LastApplied | None:
+    """Return the last applied state of a video, or None if it has none or it cannot be read."""
+    path = repo.text_file(video_id, LAST_APPLIED_FILE)
+    if not path.is_file():
+        return None
+    try:
+        return LastApplied.model_validate_json(path.read_text(encoding="utf-8"), strict=False)
+    except ValidationError:
+        return None

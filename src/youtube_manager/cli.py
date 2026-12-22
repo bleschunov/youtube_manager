@@ -10,7 +10,7 @@ import json
 import os
 import sys
 import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,6 +19,7 @@ import httpx
 from youtube_manager import (
     channel_config,
     credentials,
+    filling,
     importer,
     matching,
     oauth,
@@ -169,6 +170,19 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="match finished files on the media drive to videos; YouTube is not contacted",
     )
+    parser.add_argument(
+        "--fill",
+        action="store_true",
+        help="fill what the API does not give from older files and list what is missing",
+    )
+    parser.add_argument(
+        "--metadata",
+        type=Path,
+        action="append",
+        default=[],
+        help="folder of old metadata files (JSON) to fill from; may be repeated",
+    )
+    parser.add_argument("--takeout", type=Path, help="extracted Google Takeout folder to fill from")
     _add_media_root(parser)
 
 
@@ -176,6 +190,9 @@ def _run_import(args: argparse.Namespace, repo: Repository, services: Services) 
     try:
         if args.match:
             return _import_match(repo, open_media_store(args.media_root))
+        if args.fill:
+            media = open_media_store(args.media_root)
+            return _import_fill(repo, media, args.metadata, args.takeout)
         channel_id = channel_config.require(repo)
         with services.http() as http:
             session = youtube.connect(http, credentials.load(channel_id), channel_id)
@@ -219,6 +236,30 @@ def _import_match(repo: Repository, media: MediaStore) -> Outcome:
             "doubtful": result.doubtful,
             "list": matching.MATCHES,
             "sources_added": result.sources_added,
+        },
+        "\n".join(lines),
+    )
+
+
+def _import_fill(
+    repo: Repository, media: MediaStore, metadata: list[Path], takeout: Path | None
+) -> Outcome:
+    result = filling.fill(repo, media, metadata, takeout)
+    lines = [f"{fill.video_id}: filled {fill.field} from {fill.source}" for fill in result.filled]
+    lines += [
+        f"{item.video_id}: {item.field} kept from YouTube; {item.source} has {item.other!r}"
+        for item in result.disagreements
+    ]
+    lines += [f"unread: {item.source}: {item.problem}" for item in result.unread]
+    lines += [f"{item.video_id}: missing {', '.join(item.missing)}" for item in result.missing]
+    lines.append(f"{len(result.missing)} videos miss something; see {filling.MISSING}")
+    return Outcome(
+        {
+            "ok": True,
+            "filled": [asdict(fill) for fill in result.filled],
+            "disagreements": [asdict(item) for item in result.disagreements],
+            "unread": [asdict(item) for item in result.unread],
+            "missing": [item.model_dump(mode="json") for item in result.missing],
         },
         "\n".join(lines),
     )
