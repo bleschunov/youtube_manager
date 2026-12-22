@@ -1,7 +1,7 @@
 """Test harness: run CLI commands against a temporary data repository and a fake YouTube."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, override
 
 import keyring
@@ -38,11 +38,13 @@ class Cli:
     repo: Path
     capsys: pytest.CaptureFixture[str]
     youtube: FakeYouTube
+    # Seconds the tool waited, as between retries; tests never really wait.
+    waits: list[float] = field(default_factory=list)
 
     def __call__(self, *args: str) -> Result:
         self.capsys.readouterr()
         command, *rest = args
-        services = Services(self.youtube.transport(), self.youtube.open_browser)
+        services = Services(self.youtube.transport(), self.youtube.open_browser, self.waits.append)
         exit_code = main([command, "--repo", str(self.repo), *rest], services)
         captured = self.capsys.readouterr()
         return Result(exit_code, captured.out, captured.err)

@@ -38,6 +38,7 @@ QUOTA_COST = {
     ("GET", "videos"): 1,
     ("PUT", "videos"): 50,
     ("POST", "thumbnails/set"): 50,
+    ("POST", "videos"): 1,
     ("GET", "captions"): 50,
     ("POST", "captions"): 400,
     ("PUT", "captions"): 450,
@@ -92,6 +93,7 @@ class FakeVideo:
     status: dict[str, object]
     content_details: dict[str, object]
     thumbnail: bytes | None = None
+    content: bytes | None = None
 
     def resource(self, parts: set[str]) -> dict[str, object]:
         """Return the video resource with only the requested parts, as videos.list does."""
@@ -128,6 +130,17 @@ class FakeCaption:
 
 
 @dataclass
+class FakeUploadSession:
+    """A resumable upload under way: the video resource sent and the bytes received so far."""
+
+    channel_id: str
+    resource: dict[str, object]
+    size: int
+    received: bytearray = field(default_factory=bytearray)
+    youtube_id: str | None = None
+
+
+@dataclass
 class _Grant:
     channel_id: str
     code_challenge: str
@@ -144,6 +157,12 @@ class FakeYouTube:
     `refuse_update` maps a YouTube ID to the reason a 400 answers its videos.update with, and
     `refuse_captions` to the reason one answers any change to its captions with. `captions`
     holds every captions track by its ID.
+
+    Resumable uploads keep their sessions in `upload_sessions`. The network can be made to fail
+    during them: `drop_upload_after` keeps that many bytes of the file, then the connection
+    drops; `lose_responses` is how many of the next answers to session URIs are lost after
+    YouTube acted on the request; `refuse_chunks` is how many of the next chunks YouTube
+    answers with 503 without taking them.
     """
 
     channels: dict[str, FakeChannel] = field(default_factory=dict)
@@ -155,6 +174,10 @@ class FakeYouTube:
     refuse_update: dict[str, str] = field(default_factory=dict)
     refuse_captions: dict[str, str] = field(default_factory=dict)
     captions: dict[str, FakeCaption] = field(default_factory=dict)
+    upload_sessions: dict[str, FakeUploadSession] = field(default_factory=dict)
+    drop_upload_after: int | None = None
+    lose_responses: int = 0
+    refuse_chunks: int = 0
     requests: list[httpx.Request] = field(default_factory=list)
     issued_secrets: list[str] = field(default_factory=list)
     _codes: dict[str, _Grant] = field(default_factory=dict)
@@ -274,6 +297,8 @@ class FakeYouTube:
             ("GET", f"{API}/videos"): self._authorized(self._videos_list),
             ("PUT", f"{API}/videos"): self._authorized(self._videos_update),
             ("POST", f"{UPLOAD_API}/thumbnails/set"): self._authorized(self._thumbnails_set),
+            ("POST", f"{UPLOAD_API}/videos"): self._authorized(self._videos_insert),
+            ("PUT", f"{UPLOAD_API}/videos"): self._upload_bytes,
             ("GET", f"{API}/captions"): self._authorized(self._captions_list),
             ("POST", f"{UPLOAD_API}/captions"): self._authorized(self._captions_insert),
             ("PUT", f"{UPLOAD_API}/captions"): self._authorized(self._captions_update),
@@ -436,6 +461,91 @@ class FakeYouTube:
         video.thumbnail = request.content
         return httpx.Response(200, json={"kind": "youtube#thumbnailSetResponse", "items": []})
 
+    def _videos_insert(self, request: httpx.Request, channel: FakeChannel | None) -> httpx.Response:
+        """Start a resumable upload; its session URI is in the Location header."""
+        assert channel is not None
+        assert request.url.params.get("uploadType") == "resumable"
+        resource = json.loads(request.content)
+        if set(resource) != _INSERTED or _parts(request) != _INSERTED:
+            return google_error(400, "unexpectedPart", "snippet and status are sent and named")
+        snippet = _replaced_snippet({}, resource["snippet"])
+        if isinstance(snippet, httpx.Response):
+            return snippet
+        size = int(request.headers["X-Upload-Content-Length"])
+        upload_id = f"session-{len(self.upload_sessions) + 1}"
+        self.upload_sessions[upload_id] = FakeUploadSession(channel.channel_id, resource, size)
+        location = f"{UPLOAD_API}/videos?uploadType=resumable&upload_id={upload_id}"
+        return httpx.Response(200, headers={"Location": location})
+
+    def _upload_bytes(self, request: httpx.Request) -> httpx.Response:
+        """Take bytes of a resumable upload, or report how many arrived (`bytes */TOTAL`)."""
+        response = self._upload_answer(request)
+        if self.lose_responses:
+            self.lose_responses -= 1
+            msg = "the answer was lost"
+            raise httpx.ReadError(msg, request=request)
+        return response
+
+    def _upload_answer(self, request: httpx.Request) -> httpx.Response:
+        session = self.upload_sessions.get(request.url.params.get("upload_id", ""))
+        if session is None:
+            return google_error(404, "notFound", "The upload session does not exist.")
+        if session.youtube_id is None:
+            span, _, total = request.headers["Content-Range"].removeprefix("bytes ").partition("/")
+            assert int(total) == session.size
+            first = None if span == "*" else int(span.split("-")[0])
+            refused = None if first is None else self._receive(session, first, request)
+            if refused is not None:
+                return refused
+            if len(session.received) < session.size:
+                return _resume_incomplete(session)
+            self._insert_video(session)
+        # Once the upload is done, every request to its session answers with the new video.
+        video = self.videos[cast("str", session.youtube_id)]
+        return httpx.Response(201, json=video.resource(_INSERTED))
+
+    def _receive(
+        self, session: FakeUploadSession, first: int, request: httpx.Request
+    ) -> httpx.Response | None:
+        """Keep the bytes of a chunk sent from where the upload stands, or refuse them."""
+        assert first == len(session.received)
+        if self.refuse_chunks:
+            self.refuse_chunks -= 1
+            return google_error(503, "backendError", "The service is unavailable.")
+        content = request.content
+        if self.drop_upload_after is not None:
+            kept = max(self.drop_upload_after - len(session.received), 0)
+            if kept < len(content):
+                self.drop_upload_after = None
+                session.received += content[:kept]
+                msg = "the connection dropped"
+                raise httpx.WriteError(msg, request=request)
+        session.received += content
+        return None
+
+    def _insert_video(self, session: FakeUploadSession) -> FakeVideo:
+        channel = self.channels[session.channel_id]
+        youtube_id = f"uploaded{len(self.upload_sessions):03d}"
+        video = self.add_video(channel.channel_id, youtube_id, title="")
+        sent = cast("dict[str, object]", session.resource["snippet"])
+        video.snippet = {k: v for k, v in video.snippet.items() if k in SNIPPET_OUTPUT} | sent
+        video.snippet["localized"] = {
+            "title": sent["title"],
+            "description": sent.get("description", ""),
+        }
+        status = cast("dict[str, object]", session.resource.get("status", {}))
+        video.status = {
+            "uploadStatus": "uploaded",
+            "privacyStatus": "public",
+            "license": "youtube",
+            "embeddable": True,
+            "publicStatsViewable": True,
+        } | status
+        video.status["madeForKids"] = video.status.get("selfDeclaredMadeForKids", False)
+        video.content = bytes(session.received)
+        session.youtube_id = youtube_id
+        return video
+
     def _own_video(self, youtube_id: str, channel: FakeChannel | None) -> FakeVideo | None:
         video = self.videos.get(youtube_id)
         if video is None or channel is None or video.channel_id != channel.channel_id:
@@ -491,6 +601,17 @@ class FakeYouTube:
             return google_error(404, "captionNotFound", "The caption track cannot be found.")
         del self.captions[caption.caption_id]
         return httpx.Response(204)
+
+
+# The parts an upload's final answer holds.
+_INSERTED = {"snippet", "status"}
+
+
+def _resume_incomplete(session: FakeUploadSession) -> httpx.Response:
+    """Answer 308 with the bytes received so far, as YouTube does for an unfinished upload."""
+    received = len(session.received)
+    headers = {"Range": f"bytes=0-{received - 1}"} if received else {}
+    return httpx.Response(308, headers=headers)
 
 
 def _multipart(request: httpx.Request) -> tuple[dict[str, object], bytes]:

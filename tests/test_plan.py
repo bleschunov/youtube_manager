@@ -23,7 +23,8 @@ def test_plan_right_after_import_is_empty_and_modifies_nothing(
     scheduled = connected.add_video(CHANNEL, "aaaaaaaaaa2", title="Волна!", duration="PT45S")
     scheduled.status |= {"privacyStatus": "private", "publishAt": "2099-03-01T09:00:00Z"}
     _import(cli)
-    assert cli("new", "Ещё", "не", "загружено").exit_code == 0  # new uploads are a later ticket
+    # Without a finished file there is nothing to upload yet.
+    assert cli("new", "Ещё", "не", "загружено").exit_code == 0
 
     result = cli("plan", "--json")
 
@@ -31,7 +32,14 @@ def test_plan_right_after_import_is_empty_and_modifies_nothing(
     assert result.json() == {
         "ok": True,
         "summary": {"pending": 0, "drift": 0, "conflict": 0},
-        "plan": {"format_version": 1, "channel_id": CHANNEL, "videos": [], "missing": []},
+        "plan": {
+            "format_version": 1,
+            "channel_id": CHANNEL,
+            "videos": [],
+            "missing": [],
+            "uploads": [],
+            "rejected": [],
+        },
     }
     assert cli("plan").out.strip() == "no changes: YouTube matches the manifests"
     assert connected.modifying_requests() == []

@@ -3,23 +3,26 @@
 A plan is applied only as it was approved: apply gathers the states again and refuses when any
 planned video's states differ from those the plan was made from. Drift and conflicts are never
 applied. Each video with pending changes gets one videos.update with its complete snippet and
-status; a failure is recorded and the others go on, except when the quota is spent.
+status; a failure is recorded and the others go on, except when the quota is spent. New uploads
+need an explicit yes; each is uploaded, then gets its cover and captions like any other video.
 """
 
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, cast
 
 from pydantic import ValidationError
 
-from youtube_manager import last_applied, manifest as manifest_schema, states
+from youtube_manager import last_applied, manifest as manifest_schema, states, uploader
 from youtube_manager.errors import UserError
 from youtube_manager.managed import ObservableFields
 from youtube_manager.media import MediaFile, Verdict
-from youtube_manager.planner import Plan, PlannedVideo
+from youtube_manager.planner import NewUpload, Plan, PlannedVideo
 from youtube_manager.youtube import YouTubeError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
 
     from youtube_manager.media import MediaStore
@@ -53,14 +56,24 @@ def apply(  # noqa: PLR0913
     *,
     media: MediaStore,
     chosen: list[str] | None = None,
+    yes: bool = False,
 ) -> Applied:
     """Apply the plan's pending changes, to the chosen videos only when some are named.
 
-    Covers are read from the media store; without it a cover change fails and stays pending.
+    Covers and finished files are read from the media store; without it a cover change fails
+    and stays pending. New uploads are refused unless `yes` says the person agreed to them.
     """
-    videos = _choose(plan, chosen)
+    videos, uploads = _choose(plan, chosen)
+    if uploads and not yes:
+        msg = (
+            f"the plan uploads new videos ({', '.join(u.video_id for u in uploads)}); "
+            "apply it with --yes only after an explicit yes to this plan"
+        )
+        raise UserError(msg)
     current = {state.video_id: state for state in states.gather(repo, youtube)}
     changed = [video.video_id for video in videos if current.get(video.video_id) != video.basis]
+    waiting = {new.video_id: new for new in states.new_uploads(repo)}
+    changed += [new.video_id for new in uploads if waiting.get(new.video_id) != new]
     if changed:
         msg = (
             f"the manifest or YouTube changed since the plan was made ({', '.join(changed)}); "
@@ -68,29 +81,57 @@ def apply(  # noqa: PLR0913
         )
         raise UserError(msg)
     result = Applied()
-    updates = [update for video in videos if (update := _update(video)) is not None]
-    for index, update in enumerate(updates):
+    steps: list[tuple[str, Callable[[], None]]] = [
+        (update.video_id, partial(_apply_update, repo, youtube, media, update, now))
+        for video in videos
+        if (update := _update(video)) is not None
+    ]
+    steps += [
+        (new.video_id, partial(_apply_upload, repo, youtube, media, new, now)) for new in uploads
+    ]
+    for index, (video_id, step) in enumerate(steps):
         try:
-            _apply_update(repo, youtube, media, update, now)
+            step()
         except UserError as error:
-            result.failed[update.video_id] = str(error)
+            result.failed[video_id] = str(error)
             if isinstance(error, YouTubeError) and error.reason == "quotaExceeded":
-                result.not_attempted = [later.video_id for later in updates[index + 1 :]]
+                result.not_attempted = [later for later, _ in steps[index + 1 :]]
                 break
         else:
-            result.applied.append(update.video_id)
+            result.applied.append(video_id)
     return result
 
 
-def _choose(plan: Plan, chosen: list[str] | None) -> list[PlannedVideo]:
+def _choose(plan: Plan, chosen: list[str] | None) -> tuple[list[PlannedVideo], list[NewUpload]]:
     if chosen is None:
-        return plan.videos
-    planned = {video.video_id for video in plan.videos}
+        return plan.videos, plan.uploads
+    planned = {video.video_id for video in plan.videos} | {new.video_id for new in plan.uploads}
     unknown = [video_id for video_id in chosen if video_id not in planned]
     if unknown:
         msg = f"not in the plan: {', '.join(unknown)}"
         raise UserError(msg)
-    return [video for video in plan.videos if video.video_id in chosen]
+    return (
+        [video for video in plan.videos if video.video_id in chosen],
+        [new for new in plan.uploads if new.video_id in chosen],
+    )
+
+
+def _apply_upload(
+    repo: Repository, youtube: YouTube, media: MediaStore, new: NewUpload, now: datetime
+) -> None:
+    """Upload a new video, then apply its cover and captions as pending changes."""
+    state = uploader.upload(repo, youtube, media, new, now)
+    pending: dict[str, object] = {}
+    if new.intent.cover is not None:
+        pending["cover"] = new.intent.cover
+    if new.intent.captions:
+        pending["captions"] = new.intent.captions
+    if pending:
+        observed = ObservableFields.model_validate(
+            new.intent.model_dump(exclude={"cover", "captions"})
+        )
+        update = _Update(new.video_id, state.youtube_id, pending, observed, state)
+        _apply_update(repo, youtube, media, update, now)
 
 
 @dataclass(frozen=True)
