@@ -55,12 +55,13 @@ def new_uploads(repo: Repository, reuploads: dict[str, str] | None = None) -> li
     problems.
     """
     reasons = reuploads or {}
-    unknown = [video_id for video_id in reasons if video_id not in repo.video_ids()]
+    video_ids = repo.video_ids()
+    unknown = [video_id for video_id in reasons if video_id not in video_ids]
     if unknown:
         msg = f"no such video to re-upload: {', '.join(unknown)}"
         raise UserError(msg)
     uploads: list[NewUpload] = []
-    for video_id in repo.video_ids():
+    for video_id in video_ids:
         manifest = manifest_schema.parse(video_id, repo.read_manifest_text(video_id))
         if isinstance(manifest, list):  # pragma: no cover - gather refused it first
             continue
