@@ -3,6 +3,7 @@ import json
 from typing import TYPE_CHECKING, TypedDict, cast
 
 from conftest import edit, import_channel, save_plan, upload
+from fake_youtube import FakeCaption
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -326,3 +327,98 @@ def test_fill_records_only_what_it_filled_so_hand_added_captions_and_covers_stay
         ("pervyy-serf", "cover", "pending"),
         ("pervyy-serf", "captions", "pending"),
     ]
+
+
+def test_captions_steps_touch_only_the_tracks_the_tool_made(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    upload(connected)
+    import_channel(cli)
+    studio = FakeCaption("studio-1", "aaaaaaaaaa1", "ru", b"made in Studio", name="Студия")
+    connected.captions[studio.caption_id] = studio
+    edit(cli, "pervyy-serf", captions=[_captions(cli, "ru", SRT)])
+
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+    [own] = [c for c in connected.captions.values() if c.caption_id != "studio-1"]
+    assert (own.language, own.content) == ("ru", SRT.encode())
+
+    _captions(cli, "ru", SRT.replace("Привет", "Здравствуй"))
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+    assert own.content == SRT.replace("Привет", "Здравствуй").encode()
+
+    edit(cli, "pervyy-serf", captions=[])
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+    assert list(connected.captions.values()) == [studio]
+    assert studio.content == b"made in Studio"
+    assert _changes(cli) == []
+
+
+def _filled_captions(cli: Cli, tmp_path: Path) -> None:
+    """Import pervyy-serf and record its ru captions as filled from an old receipt."""
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "receipt.json").write_text(
+        '{"youtube_id": "aaaaaaaaaa1", "captions": "c.srt"}', encoding="utf-8"
+    )
+    (old / "c.srt").write_text(SRT, encoding="utf-8")
+    assert cli("import", "--fill", "--metadata", str(old)).exit_code == 0
+
+
+def test_captions_filled_by_import_update_the_one_track_the_upload_went_out_with(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    upload(connected)
+    import_channel(cli)
+    uploaded = FakeCaption("old-1", "aaaaaaaaaa1", "ru", SRT.encode())
+    connected.captions[uploaded.caption_id] = uploaded
+    _filled_captions(cli, tmp_path)
+    _captions(cli, "ru", SRT.replace("Привет", "Здравствуй"))
+
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+
+    assert list(connected.captions.values()) == [uploaded]
+    assert uploaded.content == SRT.replace("Привет", "Здравствуй").encode()
+    assert _changes(cli) == []
+
+
+def test_captions_filled_by_import_are_not_changed_when_the_track_is_ambiguous(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    upload(connected)
+    import_channel(cli)
+    for caption_id, name in (("old-1", ""), ("old-2", "Студия")):
+        track = FakeCaption(caption_id, "aaaaaaaaaa1", "ru", SRT.encode(), name=name)
+        connected.captions[caption_id] = track
+    _filled_captions(cli, tmp_path)
+    _captions(cli, "ru", SRT.replace("Привет", "Здравствуй"))
+
+    result = cli("apply", save_plan(cli, tmp_path))
+
+    assert result.exit_code == 1
+    assert (
+        "failed pervyy-serf: pervyy-serf: YouTube has 2 standard ru captions tracks and none is "
+        "known to be the tool's; delete the extra ones in Studio"
+    ) in result.err
+    assert {c.content for c in connected.captions.values()} == {SRT.encode()}
+    assert _changes(cli) == [("pervyy-serf", "captions", "pending")]
+
+
+def test_a_tool_track_deleted_in_studio_is_inserted_again_or_left_gone(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    upload(connected)
+    import_channel(cli)
+    edit(cli, "pervyy-serf", captions=[_captions(cli, "ru", SRT)])
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+    connected.captions.clear()
+
+    _captions(cli, "ru", SRT.replace("Привет", "Здравствуй"))
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+    [again] = connected.captions.values()
+    assert again.content == SRT.replace("Привет", "Здравствуй").encode()
+
+    connected.captions.clear()
+    edit(cli, "pervyy-serf", captions=[])
+    assert cli("apply", save_plan(cli, tmp_path)).exit_code == 0
+    assert connected.captions == {}
+    assert _changes(cli) == []

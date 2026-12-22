@@ -122,6 +122,7 @@ def test_import_write_creates_a_manifest_and_last_applied_state_for_every_listed
         "made_for_kids": False,
         "cover": None,
         "captions": {},
+        "caption_ids": {},
     }
     assert cli("check").exit_code == 0
     assert connected.modifying_requests() == []

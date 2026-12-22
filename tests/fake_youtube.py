@@ -108,20 +108,24 @@ class FakeVideo:
 
 @dataclass
 class FakeCaption:
-    """One captions track of an upload; `track_kind` is `standard`, `asr` or `forced`."""
+    """One captions track of an upload; `track_kind` is `standard`, `asr` or `forced`.
+
+    An upload may hold several standard tracks in one language under different names.
+    """
 
     caption_id: str
     youtube_id: str
     language: str
     content: bytes
     track_kind: str = "standard"
+    name: str = ""
 
     def resource(self) -> dict[str, object]:
         """Return the caption resource as captions.list does."""
         snippet = {
             "videoId": self.youtube_id,
             "language": self.language,
-            "name": "",
+            "name": self.name,
             "trackKind": self.track_kind,
             "isDraft": False,
             "status": "serving",
@@ -584,13 +588,28 @@ class FakeYouTube:
         youtube_id = str(snippet.get("videoId", ""))
         if self._own_video(youtube_id, channel) is None:
             return google_error(404, "videoNotFound", "The video cannot be found.")
-        if youtube_id in self.refuse_captions:
-            return google_error(400, self.refuse_captions[youtube_id], "The captions were refused.")
+        language, name = str(snippet["language"]), str(snippet.get("name", ""))
+        refused = self._refused_insert(youtube_id, language, name)
+        if refused is not None:
+            return refused
         caption = FakeCaption(
-            f"caption-{len(self.captions) + 1}", youtube_id, str(snippet["language"]), content
+            f"caption-{len(self.captions) + 1}", youtube_id, language, content, name=name
         )
         self.captions[caption.caption_id] = caption
         return httpx.Response(200, json=caption.resource())
+
+    def _refused_insert(self, youtube_id: str, language: str, name: str) -> httpx.Response | None:
+        """Return the refusal of a new track; an upload holds one per language and name."""
+        if youtube_id in self.refuse_captions:
+            return google_error(400, self.refuse_captions[youtube_id], "The captions were refused.")
+        if any(
+            (c.youtube_id, c.language, c.name, c.track_kind)
+            == (youtube_id, language, name, "standard")
+            for c in self.captions.values()
+        ):
+            message = "The video already has a caption track with this language and name."
+            return google_error(409, "captionExists", message)
+        return None
 
     def _captions_update(
         self, request: httpx.Request, channel: FakeChannel | None

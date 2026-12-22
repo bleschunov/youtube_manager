@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from youtube_manager.media import MediaStore
     from youtube_manager.store import Repository
-    from youtube_manager.youtube import YouTube
+    from youtube_manager.youtube import CaptionTrack, YouTube
 
 
 @dataclass
@@ -95,7 +95,7 @@ def apply(  # noqa: PLR0913
     steps: list[tuple[str, Callable[[], bool]]] = [
         (update.video_id, partial(_apply_update, repo, youtube, media, update, now))
         for video in videos
-        if (update := _update(video)) is not None
+        if (update := _update(repo, video)) is not None
     ]
     steps += [
         (new.video_id, partial(_apply_upload, repo, youtube, media, new, now)) for new in uploads
@@ -164,8 +164,11 @@ class _Update:
     last_applied: last_applied.LastApplied
 
 
-def _update(video: PlannedVideo) -> _Update | None:
-    """Return the update a video's pending changes call for; drift and conflicts are left be."""
+def _update(repo: Repository, video: PlannedVideo) -> _Update | None:
+    """Return the update a video's pending changes call for; drift and conflicts are left be.
+
+    The last applied state is read whole, as the plan's basis lacks the captions track IDs.
+    """
     observed, last = video.basis.observed, video.basis.last_applied
     intent = video.basis.intent
     pending = {
@@ -176,7 +179,9 @@ def _update(video: PlannedVideo) -> _Update | None:
     # Without last applied or observed state nothing is pending, only conflicts or missing.
     if not pending or observed is None or last is None:
         return None
-    state = last.model_dump() | {"youtube_id": video.youtube_id}
+    recorded = last_applied.read(repo, video.video_id)
+    caption_ids = {} if recorded is None else recorded.caption_ids
+    state = last.model_dump() | {"youtube_id": video.youtube_id, "caption_ids": caption_ids}
     return _Update(
         video.video_id,
         video.youtube_id,
@@ -245,29 +250,58 @@ def _apply_captions(
 ) -> None:
     """Make YouTube hold each language's captions file, recording every track applied.
 
-    A language's track is updated in place when YouTube has one, else inserted; tracks of
-    languages the manifest no longer lists are deleted. Automatic captions are left alone.
+    Only the tool's own tracks are touched: those whose IDs apply recorded, or, for captions
+    import recorded, the one standard track of the language. A language's own track is updated
+    in place, else a track is inserted; own tracks of languages the manifest no longer lists
+    are deleted. Other tracks, automatic captions among them, are left alone.
     """
     wanted = cast("dict[str, str]", update.pending["captions"])
     applied = dict(state.captions)
+    ids = dict(state.caption_ids)
     files = {track.language: track.file for track in _manifest(repo, update.video_id).captions}
     found = youtube.caption_tracks(update.youtube_id)
-    tracks = {track.language: track.caption_id for track in found}
     for language, digest in wanted.items():
         if applied.get(language) == digest:
             continue
         content = repo.text_file(update.video_id, files[language]).read_bytes()
-        if language in tracks:
-            youtube.update_captions(tracks[language], content)
+        own = _own_track(update.video_id, language, ids, applied, found)
+        if own is not None:
+            youtube.update_captions(own, content)
         else:
-            youtube.insert_captions(update.youtube_id, language, content)
-        applied[language] = digest
-        state = _record(repo, update.video_id, state, {"captions": dict(applied)})
+            own = youtube.insert_captions(update.youtube_id, language, content)
+        applied[language], ids[language] = digest, own
+        state = _record(repo, update.video_id, state, {"captions": applied, "caption_ids": ids})
     for language in [language for language in applied if language not in wanted]:
-        if language in tracks:
-            youtube.delete_captions(tracks[language])
+        own = _own_track(update.video_id, language, ids, applied, found)
+        if own is not None:
+            youtube.delete_captions(own)
         del applied[language]
-        state = _record(repo, update.video_id, state, {"captions": dict(applied)})
+        ids.pop(language, None)
+        state = _record(repo, update.video_id, state, {"captions": applied, "caption_ids": ids})
+
+
+def _own_track(
+    video_id: str,
+    language: str,
+    ids: dict[str, str],
+    applied: dict[str, str],
+    found: list[CaptionTrack],
+) -> str | None:
+    """Return the ID of the tool's track in a language on YouTube, or None when it has none."""
+    present = {track.caption_id for track in found}
+    if language in ids:
+        return ids[language] if ids[language] in present else None
+    if language not in applied:
+        return None
+    # Captions recorded by import went out with the upload; their track's ID was never known.
+    candidates = [track.caption_id for track in found if track.language == language]
+    if len(candidates) > 1:
+        msg = (
+            f"{video_id}: YouTube has {len(candidates)} standard {language} captions tracks and "
+            "none is known to be the tool's; delete the extra ones in Studio"
+        )
+        raise UserError(msg)
+    return candidates[0] if candidates else None
 
 
 def _media_type(path: str) -> str:

@@ -385,10 +385,11 @@ class YouTube:
             if item.snippet.track_kind.lower() == "standard"
         ]
 
-    def insert_captions(self, youtube_id: str, language: str, content: bytes) -> None:
-        """Add a captions track to an upload (captions.insert, 400 units)."""
+    def insert_captions(self, youtube_id: str, language: str, content: bytes) -> str:
+        """Add a captions track to an upload and return its ID (captions.insert, 400 units)."""
         snippet = {"videoId": youtube_id, "language": language, "name": "", "isDraft": False}
-        self._send_file("POST", "captions", {"snippet": snippet}, content)
+        sent = self._send_file("POST", "captions", {"snippet": snippet}, content)
+        return _Caption.model_validate(sent).id
 
     def update_captions(self, caption_id: str, content: bytes) -> None:
         """Replace the file of a captions track (captions.update, 450 units)."""
@@ -405,7 +406,7 @@ class YouTube:
 
     def _send_file(
         self, method: str, resource: str, metadata: dict[str, object], content: bytes
-    ) -> None:
+    ) -> dict[str, object]:
         boundary = f"youtube-manager-{secrets.token_hex(8)}"
         body = b"".join(
             [
@@ -425,6 +426,8 @@ class YouTube:
         )
         if response.is_error:
             raise _error(response)
+        data: dict[str, object] = response.json()
+        return data
 
     def _get_as[M: BaseModel](self, model: type[M], resource: str, **params: str) -> M:
         return model.model_validate(self._get(resource, **params))

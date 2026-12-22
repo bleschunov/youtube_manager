@@ -7,7 +7,7 @@ pending change, YouTube differing from it is drift, both differing in different 
 
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from youtube_manager.errors import UserError
 from youtube_manager.managed import ManagedFields
@@ -21,10 +21,15 @@ FORMAT_VERSION: Literal[1] = 1
 
 
 class LastApplied(ManagedFields):
-    """The managed fields last applied to one upload."""
+    """The managed fields last applied to one upload.
+
+    `caption_ids` maps each language to the ID of the captions track apply made for it, so
+    apply touches only its own tracks; tracks found at import are not listed.
+    """
 
     format_version: Literal[1] = FORMAT_VERSION
     youtube_id: str
+    caption_ids: dict[str, str] = Field(default_factory=dict)
 
 
 def read(repo: Repository, video_id: str) -> LastApplied | None:

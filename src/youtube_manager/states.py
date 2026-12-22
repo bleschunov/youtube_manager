@@ -97,5 +97,5 @@ def _replaced(
 
 def _fields(state: last_applied.LastApplied) -> managed.ManagedFields:
     return managed.ManagedFields.model_validate(
-        state.model_dump(exclude={"format_version", "youtube_id"})
+        state.model_dump(exclude={"format_version", "youtube_id", "caption_ids"})
     )
