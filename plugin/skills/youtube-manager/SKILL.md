@@ -67,7 +67,7 @@ Import runs once, to create manifests from what is already on YouTube and on the
 2. `youtube-manager import --json` proposes video IDs in `import/video-ids.json`; the channel manager reviews them.
 3. `youtube-manager import --write --json` writes the manifests.
 4. `youtube-manager import --match --media-root /Volumes/drive --json` matches finished files; doubtful ones wait for a `decision` in `import/file-matches.json`.
-5. `youtube-manager import --fill --takeout ~/Takeout --metadata FOLDER --media-root /Volumes/drive --json` fills what the API lacks and lists the rest in `import/missing.json`.
+5. `youtube-manager import --fill --takeout ~/Takeout --metadata FOLDER --media-root /Volumes/drive --json` fills what the API lacks and lists the rest in `import/lacking.json`.
 6. `youtube-manager import --timelines FOLDER --frame-rate 25 --json` converts old edit plans.
 
 After import, `plan` should be empty; anything it lists is worth showing the channel manager.

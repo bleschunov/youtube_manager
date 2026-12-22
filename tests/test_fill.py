@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from fake_youtube import FakeYouTube
 
 CHANNEL = "UCfakechannel0000000001"
-MISSING = "import/missing.json"
+LACKING = "import/lacking.json"
 
 
 @pytest.fixture(autouse=True)
@@ -58,14 +58,14 @@ def test_fill_lists_what_is_missing_for_every_imported_video(
         {
             "video_id": "pervyy-serf",
             "youtube_id": "aaaaaaaaaa1",
-            "missing": ["cover", "captions", "finished_file"],
+            "lacks": ["cover", "captions", "finished_file"],
             "thumbnail_url": None,
             "takeout_files": [],
         },
         {
             "video_id": "volna",
             "youtube_id": "aaaaaaaaaa2",
-            "missing": ["cover", "captions", "finished_file"],
+            "lacks": ["cover", "captions", "finished_file"],
             "thumbnail_url": None,
             "takeout_files": [],
         },
@@ -75,9 +75,9 @@ def test_fill_lists_what_is_missing_for_every_imported_video(
         "filled": [],
         "disagreements": [],
         "unread": [],
-        "missing": missing,
+        "lacking": missing,
     }
-    listed = json.loads((repo / MISSING).read_text(encoding="utf-8"))
+    listed = json.loads((repo / LACKING).read_text(encoding="utf-8"))
     assert listed == {"format_version": 1, "videos": missing}
     assert connected.modifying_requests() == []
 
@@ -131,11 +131,11 @@ def test_old_metadata_fills_old_name_captions_and_transcript_without_being_chang
     folder = cli.video_dir("pervyy-serf")
     assert (folder / "captions.ru.srt").read_text(encoding="utf-8").endswith("Привет\n")
     assert (folder / "transcript.txt").read_text(encoding="utf-8") == "Привет, океан."
-    assert data["missing"] == [
+    assert data["lacking"] == [
         {
             "video_id": "pervyy-serf",
             "youtube_id": "aaaaaaaaaa1",
-            "missing": ["cover", "finished_file"],
+            "lacks": ["cover", "finished_file"],
             "thumbnail_url": None,
             "takeout_files": [],
         }
@@ -219,7 +219,7 @@ def test_takeout_gives_thumbnail_urls_and_its_disagreements_are_reported(
         }
     ]
     assert data["unread"] == []
-    missing = data["missing"]
+    missing = data["lacking"]
     assert isinstance(missing, list)
     assert [item["thumbnail_url"] for item in missing] == [
         "https://i.ytimg.com/vi/aaaaaaaaaa1/x.jpg",
@@ -301,9 +301,9 @@ def test_a_cover_named_in_old_metadata_on_the_media_drive_fills_in_the_covers(
     assert data["unread"] == [
         {"source": "volna.json", "problem": "cover v.jpg is not on the media drive"}
     ]
-    missing = data["missing"]
+    missing = data["lacking"]
     assert isinstance(missing, list)
-    assert [item["missing"] for item in missing] == [
+    assert [item["lacks"] for item in missing] == [
         ["captions", "finished_file"],
         ["cover", "captions", "finished_file"],
     ]
@@ -394,10 +394,10 @@ def test_takeout_videos_named_by_title_are_listed_so_they_are_not_downloaded_aga
 
     data = _fill(cli, "--takeout", str(takeout))
 
-    missing = data["missing"]
+    missing = data["lacking"]
     assert isinstance(missing, list)
     found = [
-        (item["video_id"], item["missing"], [_nfc(path) for path in item["takeout_files"]])
+        (item["video_id"], item["lacks"], [_nfc(path) for path in item["takeout_files"]])
         for item in missing
     ]
     assert found == [
@@ -423,7 +423,7 @@ def test_takeout_videos_named_by_title_are_listed_so_they_are_not_downloaded_aga
             [f"{YOUTUBE}/videos/Волна(1).mp4", f"{YOUTUBE}/videos/Волна.mp4"],
         ),
     ]
-    listed = json.loads((cli.repo / MISSING).read_text(encoding="utf-8"))
+    listed = json.loads((cli.repo / LACKING).read_text(encoding="utf-8"))
     assert listed["videos"] == missing
     assert data["filled"] == []
     assert _tree(takeout) == before
@@ -457,9 +457,9 @@ def test_takeout_videos_on_the_media_drive_fill_in_the_finished_file_when_unambi
         "path": f"Takeout/{source}",
         "sha256": "0cab1c9617404faf2b24e221e189ca5945813e14d3f766345b09ca13bbe28ffc",
     }
-    missing = data["missing"]
+    missing = data["lacking"]
     assert isinstance(missing, list)
-    assert [(item["video_id"], item["missing"]) for item in missing] == [
+    assert [(item["video_id"], item["lacks"]) for item in missing] == [
         ("pervyy-serf", ["cover", "captions"]),
         ("volna", ["cover", "captions", "finished_file"]),
         ("volna-2", ["cover", "captions", "finished_file"]),

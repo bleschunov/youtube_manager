@@ -38,7 +38,7 @@ def _missing(cli: Cli, media: Path) -> object:
     data = result.json()
     assert isinstance(data, dict)
     assert result.exit_code == 0, data
-    return data["missing"]
+    return data["missing_pairs"]
 
 
 def test_videos_without_a_finished_file_are_reported(cli: Cli, media: Path) -> None:

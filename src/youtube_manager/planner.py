@@ -104,7 +104,7 @@ class PlannedVideo(Upload):
 class Plan(_Model):
     """What would change on the channel; only videos with changes are listed.
 
-    `missing` lists uploads YouTube no longer has and `rejected` those it rejected or failed to
+    `gone_uploads` lists uploads YouTube no longer has and `rejected` those it rejected or failed to
     process; nothing is planned for either. `uploads` lists
     videos to upload, which only an explicit yes lets apply carry out.
     """
@@ -112,7 +112,7 @@ class Plan(_Model):
     format_version: Literal[1] = FORMAT_VERSION
     channel_id: str
     videos: list[PlannedVideo]
-    missing: list[Upload]
+    gone_uploads: list[Upload]
     uploads: list[NewUpload] = []
     rejected: list[Rejected] = []
 
@@ -132,14 +132,14 @@ def plan(
     A video being re-uploaded gets no changes planned for its old upload, which it replaces.
     """
     videos: list[PlannedVideo] = []
-    missing: list[Upload] = []
+    gone: list[Upload] = []
     rejected: list[Rejected] = []
     replaced = {new.video_id for new in uploads or [] if new.replaces is not None}
     for state in states:
         if state.video_id in replaced:
             continue
         if state.observed is None:
-            missing.append(Upload(video_id=state.video_id, youtube_id=state.youtube_id))
+            gone.append(Upload(video_id=state.video_id, youtube_id=state.youtube_id))
             continue
         if state.problem is not None:
             upload = Upload(video_id=state.video_id, youtube_id=state.youtube_id)
@@ -151,7 +151,7 @@ def plan(
     return Plan(
         channel_id=channel_id,
         videos=videos,
-        missing=missing,
+        gone_uploads=gone,
         uploads=uploads or [],
         rejected=rejected,
     )
@@ -225,12 +225,12 @@ def _attention(change: Change) -> str | None:
 
 def describe(plan: Plan) -> str:
     """Return the plan as text for people."""
-    if not plan.videos and not plan.missing and not plan.uploads and not plan.rejected:
+    if not plan.videos and not plan.gone_uploads and not plan.uploads and not plan.rejected:
         return "no changes: YouTube matches the manifests"
     lines = [_describe_upload(upload) for upload in plan.uploads]
     lines += [
         f"{upload.video_id} ({upload.youtube_id}): YouTube no longer has this upload"
-        for upload in plan.missing
+        for upload in plan.gone_uploads
     ]
     lines += [
         f"{upload.video_id} ({upload.youtube_id}): YouTube {upload.problem}"

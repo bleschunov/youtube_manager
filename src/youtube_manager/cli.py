@@ -195,7 +195,7 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
     step.add_argument(
         "--fill",
         action="store_true",
-        help="fill what the API does not give from older files and list what is missing",
+        help="fill what the API does not give from older files and list what is lacking",
     )
     parser.add_argument(
         "--metadata",
@@ -267,17 +267,17 @@ def _import_write(repo: Repository, session: youtube.YouTube) -> Outcome:
 
 def _import_match(repo: Repository, media: MediaStore) -> Outcome:
     result = matching.match(repo, media)
-    missing = gaps.gaps(repo, media)
+    pairs = gaps.gaps(repo, media)
     lines = [f"{match.video_id}: {match.path}" for match in result.matched]
     lines.append(
         f"matched {len(result.matched)} finished files; {result.doubtful} doubtful matches "
         f"wait for a decision in {matching.MATCHES}; {result.sources_added} sources added"
     )
     kinds = {
-        "videos_without_file": ("videos without a file", missing.videos_without_file),
-        "files_without_video": ("files without a video", missing.files_without_video),
-        "sources_without_video": ("sources without a video", missing.sources_without_video),
-        "videos_without_source": ("videos without a source", missing.videos_without_source),
+        "videos_without_file": ("videos without a file", pairs.videos_without_file),
+        "files_without_video": ("files without a video", pairs.files_without_video),
+        "sources_without_video": ("sources without a video", pairs.sources_without_video),
+        "videos_without_source": ("videos without a source", pairs.videos_without_source),
     }
     lines += [
         f"{label} ({len(items)})" + (f": {', '.join(items)}" if items else "")
@@ -290,7 +290,7 @@ def _import_match(repo: Repository, media: MediaStore) -> Outcome:
             "doubtful": result.doubtful,
             "list": matching.MATCHES,
             "sources_added": result.sources_added,
-            "missing": {
+            "missing_pairs": {
                 key: {"count": len(items), "items": items} for key, (_, items) in kinds.items()
             },
         },
@@ -308,15 +308,15 @@ def _import_fill(
         for item in result.disagreements
     ]
     lines += [f"unread: {item.source}: {item.problem}" for item in result.unread]
-    lines += [f"{item.video_id}: missing {', '.join(item.missing)}" for item in result.missing]
-    lines.append(f"{len(result.missing)} videos miss something; see {filling.MISSING}")
+    lines += [f"{item.video_id}: lacks {', '.join(item.lacks)}" for item in result.lacking]
+    lines.append(f"{len(result.lacking)} videos lack something; see {filling.LACKING}")
     return Outcome(
         {
             "ok": True,
             "filled": [asdict(fill) for fill in result.filled],
             "disagreements": [asdict(item) for item in result.disagreements],
             "unread": [asdict(item) for item in result.unread],
-            "missing": [item.model_dump(mode="json") for item in result.missing],
+            "lacking": [item.model_dump(mode="json") for item in result.lacking],
         },
         "\n".join(lines),
     )

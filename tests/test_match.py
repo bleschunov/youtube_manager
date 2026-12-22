@@ -57,7 +57,7 @@ def test_a_file_named_after_the_title_fills_in_the_finished_file(cli: Cli, media
     sha256 = _put(media, "finished/Первый серф.mp4")
 
     data = _match(cli, media)
-    del data["missing"]
+    del data["missing_pairs"]
 
     assert data == {
         "ok": True,

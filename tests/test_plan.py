@@ -36,7 +36,7 @@ def test_plan_right_after_import_is_empty_and_modifies_nothing(
             "format_version": 1,
             "channel_id": CHANNEL,
             "videos": [],
-            "missing": [],
+            "gone_uploads": [],
             "uploads": [],
             "rejected": [],
         },
@@ -47,7 +47,7 @@ def test_plan_right_after_import_is_empty_and_modifies_nothing(
 
 class _Plan(TypedDict):
     videos: list[dict[str, list[dict[str, object]]]]
-    missing: list[dict[str, str]]
+    gone_uploads: list[dict[str, str]]
 
 
 class _Output(TypedDict):
@@ -254,7 +254,7 @@ def test_an_upload_youtube_no_longer_has_is_reported_as_missing(
     result = cli("plan", "--json")
 
     assert result.exit_code == 0
-    assert _data(result)["plan"]["missing"] == [
+    assert _data(result)["plan"]["gone_uploads"] == [
         {"video_id": "pervyy-serf", "youtube_id": "aaaaaaaaaa1"}
     ]
     assert "pervyy-serf (aaaaaaaaaa1): YouTube no longer has this upload" in cli("plan").out
