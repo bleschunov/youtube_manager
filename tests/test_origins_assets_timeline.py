@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from conftest import Cli
 
 
@@ -331,3 +333,43 @@ def test_a_timeline_may_use_the_finished_file_of_an_origin_video(cli: Cli) -> No
     _write_timeline(cli, short, [_clip(_file("finished/pervyy-serf.mp4"))])
 
     assert _errors(cli) == []
+
+
+def test_absolute_timeline_references_resolve_against_the_media_root(
+    cli: Cli, tmp_path: Path
+) -> None:
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    _write_sources(cli, [{"id": "plyazh", "path": "sources/пляж утро.mov"}])
+    video = _new_video(cli, "первый", "серф", origins=[{"source": "plyazh"}])
+    _write_timeline(
+        cli,
+        video,
+        [
+            _clip(_file("file://" + quote(f"{drive.as_posix()}/sources/пляж утро.mov"))),
+            _clip(_file("/elsewhere/ветер.wav")),
+        ],
+    )
+
+    result = cli("check", "--media-root", str(drive), "--json")
+    without_root = cli("check", "--json").json()
+
+    assert result.json()["errors"] == [  # type: ignore[call-overload,index]
+        {
+            "video": "pervyy-serf",
+            "field": "timeline",
+            "problem": f"clip 'clip' uses '/elsewhere/ветер.wav', which is outside the media "
+            f"root {drive}",
+        }
+    ]
+    assert without_root == {
+        "ok": True,
+        "errors": [],
+        "skipped": [
+            {
+                "video": "pervyy-serf",
+                "field": "timeline",
+                "problem": "uses absolute paths; give the media root to check them",
+            }
+        ],
+    }

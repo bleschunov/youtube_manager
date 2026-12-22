@@ -6,11 +6,26 @@ plain JSON in which every object names its `OTIO_SCHEMA`, so the few parts neede
 
 import json
 import unicodedata
-from urllib.parse import unquote
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlsplit
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
 
 
 class TimelineError(Exception):
     """A timeline that cannot be read; the message says why."""
+
+
+class NeedsMediaRootError(TimelineError):
+    """A timeline refers to a file by an absolute path and no media root is given."""
+
+
+class OutsideMediaRootError(TimelineError):
+    """A timeline refers to a file by an absolute path outside the media root."""
 
 
 def empty(name: str) -> dict[str, object]:
@@ -43,58 +58,179 @@ def normalise(path: str) -> str:
     return unicodedata.normalize("NFC", unquote(path))
 
 
-def used_files(text: str) -> set[str]:
+@dataclass
+class Used:
+    """The media paths a timeline's clips use, and the references that name no media path."""
+
+    files: set[str] = field(default_factory=set)
+    # Why each absolute reference outside the media root names no media path.
+    outside: list[str] = field(default_factory=list)
+    # Whether some reference is absolute and there was no media root to resolve it against.
+    needs_media_root: bool = False
+
+
+def used_files(text: str, media_root: Path | None) -> Used:
     """Return every media path the clips of a timeline refer to, normalised.
+
+    Absolute references are made relative to the media root.
 
     Raises:
         TimelineError: the timeline is not valid JSON or a clip cannot be read.
     """
+    used = Used()
+    for name, reference in _references(_load(text)):
+        schema = _schema(reference)
+        if schema.startswith("ExternalReference."):
+            try:
+                used.files.add(media_path(_target_url(name, reference), media_root, name))
+            except NeedsMediaRootError:
+                used.needs_media_root = True
+            except OutsideMediaRootError as error:
+                used.outside.append(str(error))
+        elif schema.startswith("ImageSequenceReference.") and isinstance(
+            reference.get("target_url_base"), str
+        ):
+            used.files.add(normalise(str(reference["target_url_base"])))
+        elif not schema.startswith(_NO_FILE):
+            msg = f"clip {name!r} has an unknown media reference {schema!r}"
+            raise TimelineError(msg)
+    return used
+
+
+def from_plan(text: str, media_root: Path | None) -> tuple[dict[str, object], list[str]]:
+    """Return an OpenTimelineIO edit plan as a timeline, and the media paths its clips use.
+
+    The plan is kept as it is, except that absolute file references become media paths.
+
+    Raises:
+        TimelineError: the plan is not an OpenTimelineIO timeline, or a clip uses something
+            other than a file under the media root or a generator.
+    """
+    data = _timeline_document(text)
+    used: list[str] = []
+    outside: list[str] = []
+    for name, reference in _references(data):
+        try:
+            path = _plan_file(name, reference, media_root)
+        except OutsideMediaRootError as error:
+            outside.append(str(error))
+            continue
+        if path is not None and path not in used:
+            used.append(path)
+    if outside:
+        msg = "; ".join([*outside, "move the files under it, point the plan at them and rerun"])
+        raise TimelineError(msg)
+    return data, used
+
+
+def _timeline_document(text: str) -> dict[str, object]:
+    data = _load(text)
+    if not isinstance(data, dict):
+        msg = "is not an OpenTimelineIO timeline"
+        raise TimelineError(msg)
+    if not _schema(data).startswith("Timeline."):
+        msg = f"is not an OpenTimelineIO timeline: its schema is {_schema(data)!r}"
+        raise TimelineError(msg)
+    tracks = data.get("tracks")
+    if not isinstance(tracks, dict) or not _schema(tracks).startswith("Stack."):
+        msg = "has no tracks stack"
+        raise TimelineError(msg)
+    return data
+
+
+def _plan_file(name: str, reference: dict[str, object], media_root: Path | None) -> str | None:
+    """Return the media path a plan's clip uses, None for a generator; absolute ones rewritten."""
+    schema = _schema(reference)
+    if schema.startswith("ExternalReference."):
+        url = _target_url(name, reference)
+        path = media_path(url, media_root, name)
+        if _is_absolute(url):
+            reference["target_url"] = path
+        return path
+    if schema.startswith("GeneratorReference."):
+        return None
+    if schema.startswith("MissingReference."):
+        msg = f"clip {name!r} has a missing media reference"
+    elif schema.startswith("ImageSequenceReference."):
+        msg = f"clip {name!r} uses an image sequence, which cannot be listed as one file"
+    else:
+        msg = f"clip {name!r} has an unknown media reference {schema!r}"
+    raise TimelineError(msg)
+
+
+def media_path(url: str, media_root: Path | None, clip: str) -> str:
+    """Return the media path a file reference names: relative to the media root, normalised.
+
+    A reference may be a relative path, an absolute one or a `file://` URL, percent-encoded.
+
+    Raises:
+        NeedsMediaRootError: the reference is absolute and there is no media root.
+        TimelineError: the reference is not a file, or lies outside the media root.
+    """
+    path = PurePosixPath(normalise(_file_path(url, clip)))
+    if not path.is_absolute():
+        return path.as_posix()
+    if media_root is None:
+        msg = f"clip {clip!r} uses {url!r}, an absolute path; give the media root it is under"
+        raise NeedsMediaRootError(msg)
+    root = PurePosixPath(normalise(media_root.as_posix()))
+    if not path.is_relative_to(root):
+        shown = path.as_posix()
+        msg = f"clip {clip!r} uses {shown!r}, which is outside the media root {media_root}"
+        raise OutsideMediaRootError(msg)
+    return path.relative_to(root).as_posix()
+
+
+def _file_path(url: str, clip: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme == "file" and parts.netloc in {"", "localhost"}:
+        return parts.path
+    if len(parts.scheme) > 1:  # one letter is a Windows drive, not a scheme
+        msg = f"clip {clip!r} uses {url!r}, which is not a file"
+        raise TimelineError(msg)
+    return url
+
+
+def _is_absolute(url: str) -> bool:
+    return url.startswith(("file:", "/"))
+
+
+def _load(text: str) -> object:
     try:
         data: object = json.loads(text)
     except json.JSONDecodeError as error:
         msg = f"is not valid JSON: {error}"
         raise TimelineError(msg) from error
-    found: set[str] = set()
-    _collect(data, found)
-    return found
+    return data
 
 
 # Media reference schemas that point at no file.
 _NO_FILE = ("MissingReference.", "GeneratorReference.")
-# The field holding the file, by media reference schema.
-_FILE_FIELD = {"ExternalReference.": "target_url", "ImageSequenceReference.": "target_url_base"}
 
 
-def _collect(node: object, found: set[str]) -> None:
+def _references(node: object) -> Iterator[tuple[str, dict[str, object]]]:
+    """Yield the name and active media reference of every clip, however deeply nested."""
     if isinstance(node, list):
         for child in node:
-            _collect(child, found)
-        return
-    if not isinstance(node, dict):
-        return
-    if _schema(node).startswith("Clip."):
-        file = _file_of(node)
-        if file is not None:
-            found.add(normalise(file))
-        return
-    for value in node.values():
-        _collect(value, found)
+            yield from _references(child)
+    elif isinstance(node, dict):
+        if _schema(node).startswith("Clip."):
+            yield str(node.get("name")), _active_reference(node)
+            return
+        for value in node.values():
+            yield from _references(value)
 
 
 def _schema(node: dict[str, object]) -> str:
     return str(node.get("OTIO_SCHEMA", ""))
 
 
-def _file_of(clip: dict[str, object]) -> str | None:
-    reference = _active_reference(clip)
-    schema = _schema(reference)
-    if schema.startswith(_NO_FILE):
-        return None
-    for prefix, field in _FILE_FIELD.items():
-        if schema.startswith(prefix) and isinstance(reference.get(field), str):
-            return str(reference[field])
-    msg = f"clip {clip.get('name')!r} has an unknown media reference {schema!r}"
-    raise TimelineError(msg)
+def _target_url(clip: str, reference: dict[str, object]) -> str:
+    url = reference.get("target_url")
+    if not isinstance(url, str) or not url:
+        msg = f"clip {clip!r} has no target_url"
+        raise TimelineError(msg)
+    return url
 
 
 def _active_reference(clip: dict[str, object]) -> dict[str, object]:
@@ -109,69 +245,3 @@ def _active_reference(clip: dict[str, object]) -> dict[str, object]:
         raise TimelineError(msg)
     reference: dict[str, object] = references[key]
     return reference
-
-
-def rational_time(frames: float, rate: float) -> dict[str, object]:
-    """Return an OpenTimelineIO time: a number of frames at a frame rate."""
-    return {"OTIO_SCHEMA": "RationalTime.1", "value": float(frames), "rate": float(rate)}
-
-
-def time_range(start: float, duration: float, rate: float) -> dict[str, object]:
-    """Return an OpenTimelineIO time range, in frames at a frame rate."""
-    return {
-        "OTIO_SCHEMA": "TimeRange.1",
-        "start_time": rational_time(start, rate),
-        "duration": rational_time(duration, rate),
-    }
-
-
-def clip(name: str, path: str, source_range: dict[str, object]) -> dict[str, object]:
-    """Return a clip of a stretch of one media file."""
-    return {
-        "OTIO_SCHEMA": "Clip.2",
-        "metadata": {},
-        "name": name,
-        "source_range": source_range,
-        "effects": [],
-        "markers": [],
-        "enabled": True,
-        "media_references": {
-            "DEFAULT_MEDIA": {
-                "OTIO_SCHEMA": "ExternalReference.1",
-                "metadata": {},
-                "name": "",
-                "available_range": None,
-                "available_image_bounds": None,
-                "target_url": path,
-            }
-        },
-        "active_media_reference_key": "DEFAULT_MEDIA",
-    }
-
-
-def gap(source_range: dict[str, object]) -> dict[str, object]:
-    """Return a stretch of a track with nothing in it."""
-    return {
-        "OTIO_SCHEMA": "Gap.1",
-        "metadata": {},
-        "name": "",
-        "source_range": source_range,
-        "effects": [],
-        "markers": [],
-        "enabled": True,
-    }
-
-
-def track(name: str, kind: str, children: list[dict[str, object]]) -> dict[str, object]:
-    """Return a video or audio track holding clips and gaps in order."""
-    return {
-        "OTIO_SCHEMA": "Track.1",
-        "metadata": {},
-        "name": name,
-        "source_range": None,
-        "effects": [],
-        "markers": [],
-        "enabled": True,
-        "kind": kind,
-        "children": children,
-    }
