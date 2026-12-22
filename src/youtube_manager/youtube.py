@@ -203,11 +203,17 @@ class YouTube:
         http: httpx.Client,
         access_token: str,
         sleep: Callable[[float], object] = time.sleep,
+        refresh: Callable[[], str] | None = None,
     ) -> None:
-        """Wrap an HTTP client and an access token; `sleep` waits between upload retries."""
+        """Wrap an HTTP client and an access token.
+
+        `sleep` waits between upload retries; `refresh` returns a fresh access token, asked for
+        once when YouTube answers 401 because the token expired, as during a long upload.
+        """
         self._http = http
-        self._headers = {"Authorization": f"Bearer {access_token}"}
+        self._access_token = access_token
         self._sleep = sleep
+        self._refresh = refresh
 
     def channel(self) -> ChannelInfo:
         """Return the channel the credentials act on."""
@@ -257,19 +263,20 @@ class YouTube:
         current = found.items[0].status if found.items else {}
         status = _status(fields, now) | {k: current[k] for k in UNMANAGED_STATUS if k in current}
         body = {"id": youtube_id, "snippet": _snippet(fields), "status": status}
-        response = self._http.put(
-            f"{API}/videos", params={"part": "snippet,status"}, json=body, headers=self._headers
+        response = self._request(
+            "PUT", f"{API}/videos", params={"part": "snippet,status"}, body=body
         )
         if response.is_error:
             raise _error(response)
 
     def set_thumbnail(self, youtube_id: str, content: bytes, media_type: str) -> None:
         """Make an image the upload's cover (thumbnails.set, 50 units)."""
-        response = self._http.post(
+        response = self._request(
+            "POST",
             f"{UPLOAD_API}/thumbnails/set",
             params={"videoId": youtube_id, "uploadType": "media"},
             content=content,
-            headers=self._headers | {"Content-Type": media_type},
+            headers={"Content-Type": media_type},
         )
         if response.is_error:
             raise _error(response)
@@ -282,12 +289,12 @@ class YouTube:
         The video gets the given fields; the session URI is where its bytes go.
         """
         body = {"snippet": _snippet(fields), "status": _status(fields, now)}
-        response = self._http.post(
+        response = self._request(
+            "POST",
             f"{UPLOAD_API}/videos",
             params={"uploadType": "resumable", "part": "snippet,status"},
-            json=body,
-            headers=self._headers
-            | {"X-Upload-Content-Length": str(size), "X-Upload-Content-Type": media_type},
+            body=body,
+            headers={"X-Upload-Content-Length": str(size), "X-Upload-Content-Type": media_type},
         )
         if response.is_error:
             raise _error(response)
@@ -362,10 +369,11 @@ class YouTube:
         else:
             content = read(offset, min(UPLOAD_CHUNK, size - offset))
             span = f"{offset}-{offset + len(content) - 1}"
-        response = self._http.put(
+        response = self._request(
+            "PUT",
             session_uri,
             content=content,
-            headers=self._headers | {"Content-Range": f"bytes {span}/{size}"},
+            headers={"Content-Range": f"bytes {span}/{size}"},
         )
         if response.status_code == RESUME_INCOMPLETE:
             received = response.headers.get("Range")
@@ -405,9 +413,7 @@ class YouTube:
 
     def delete_captions(self, caption_id: str) -> None:
         """Delete a captions track (captions.delete, 50 units)."""
-        response = self._http.delete(
-            f"{API}/captions", params={"id": caption_id}, headers=self._headers
-        )
+        response = self._request("DELETE", f"{API}/captions", params={"id": caption_id})
         if response.is_error:
             raise _error(response)
 
@@ -424,23 +430,47 @@ class YouTube:
                 f"\r\n--{boundary}--\r\n".encode(),
             ]
         )
-        response = self._http.request(
+        response = self._request(
             method,
             f"{UPLOAD_API}/{resource}",
             params={"part": "snippet", "uploadType": "multipart"},
             content=body,
-            headers=self._headers | {"Content-Type": f"multipart/related; boundary={boundary}"},
+            headers={"Content-Type": f"multipart/related; boundary={boundary}"},
         )
         if response.is_error:
             raise _error(response)
         data: dict[str, object] = response.json()
         return data
 
+    def _request(  # noqa: PLR0913 - the parts of an HTTP request
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, str] | None = None,
+        body: object = None,
+        content: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """Send an authorized request; on 401 refresh the access token and send it once more."""
+        request = self._http.build_request(
+            method, url, params=params, json=body, content=content, headers=headers
+        )
+        response = self._send(request)
+        if response.status_code == httpx.codes.UNAUTHORIZED and self._refresh is not None:
+            self._access_token = self._refresh()
+            response = self._send(request)
+        return response
+
+    def _send(self, request: httpx.Request) -> httpx.Response:
+        request.headers["Authorization"] = f"Bearer {self._access_token}"
+        return self._http.send(request)
+
     def _get_as[M: BaseModel](self, model: type[M], resource: str, **params: str) -> M:
         return model.model_validate(self._get(resource, **params))
 
     def _get(self, resource: str, **params: str) -> dict[str, object]:
-        response = self._http.get(f"{API}/{resource}", params=params, headers=self._headers)
+        response = self._request("GET", f"{API}/{resource}", params=params)
         if response.is_error:
             raise _error(response)
         data: dict[str, object] = response.json()
@@ -486,8 +516,11 @@ def connect(
     sleep: Callable[[float], object] = time.sleep,
 ) -> YouTube:
     """Return a session with the configured channel, refusing any other."""
-    access_token = oauth.refresh(credentials.client, http, credentials.refresh_token)
-    youtube = YouTube(http, access_token, sleep)
+
+    def refresh() -> str:
+        return oauth.refresh(credentials.client, http, credentials.refresh_token)
+
+    youtube = YouTube(http, refresh(), sleep, refresh)
     verify(youtube, channel_id)
     return youtube
 

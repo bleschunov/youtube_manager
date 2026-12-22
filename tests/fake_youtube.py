@@ -162,7 +162,10 @@ class FakeYouTube:
     `refuse_update` maps a YouTube ID to the reason a 400 answers its videos.update with, and
     `refuse_captions` to the reason one answers any change to its captions with; the
     connection drops on a videos.update of a YouTube ID in `drop_update`. `captions`
-    holds every captions track by its ID.
+    holds every captions track by its ID. Access tokens expire as an hour passes: with
+    `expire_tokens_at` set to a method and URL, such as `("PUT", f"{API}/videos")`, every access
+    token issued so far has expired when the next such request arrives; refresh tokens keep
+    working.
 
     Resumable uploads keep their sessions in `upload_sessions`. The network can be made to fail
     during them: `drop_upload_after` keeps that many bytes of the file, then the connection
@@ -190,6 +193,7 @@ class FakeYouTube:
     refuse_chunks: int = 0
     stall_chunks: int = 0
     refuse_chunks_for: str | None = None
+    expire_tokens_at: tuple[str, str] | None = None
     requests: list[httpx.Request] = field(default_factory=list)
     issued_secrets: list[str] = field(default_factory=list)
     _codes: dict[str, _Grant] = field(default_factory=dict)
@@ -297,6 +301,9 @@ class FakeYouTube:
     def _handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         url = request.url
+        if self.expire_tokens_at == (request.method, f"{url.scheme}://{url.host}{url.path}"):
+            self.expire_tokens_at = None
+            self._access_tokens.clear()
         handler = self._routes().get((request.method, f"{url.scheme}://{url.host}{url.path}"))
         if handler is None:
             return google_error(404, "notFound", f"no fake for {request.method} {url}")
@@ -311,7 +318,7 @@ class FakeYouTube:
             ("PUT", f"{API}/videos"): self._authorized(self._videos_update),
             ("POST", f"{UPLOAD_API}/thumbnails/set"): self._authorized(self._thumbnails_set),
             ("POST", f"{UPLOAD_API}/videos"): self._authorized(self._videos_insert),
-            ("PUT", f"{UPLOAD_API}/videos"): self._upload_bytes,
+            ("PUT", f"{UPLOAD_API}/videos"): self._signed_in(self._upload_bytes),
             ("GET", f"{API}/captions"): self._authorized(self._captions_list),
             ("POST", f"{UPLOAD_API}/captions"): self._authorized(self._captions_insert),
             ("PUT", f"{UPLOAD_API}/captions"): self._authorized(self._captions_update),
@@ -356,6 +363,17 @@ class FakeYouTube:
         access_token = self._issue("access")
         self._access_tokens[access_token] = channel_id
         return {"access_token": access_token, "expires_in": 3599, "token_type": "Bearer"}
+
+    def _signed_in(self, handler: Handler) -> Handler:
+        """Answer only requests that carry a valid access token, without spending quota."""
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+            if scheme != "Bearer" or token not in self._access_tokens:
+                return google_error(401, "authError", "Invalid Credentials")
+            return handler(request)
+
+        return handle
 
     def _authorized(
         self, handler: Callable[[httpx.Request, FakeChannel | None], httpx.Response]

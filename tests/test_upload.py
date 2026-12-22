@@ -3,6 +3,7 @@ import json
 from typing import TYPE_CHECKING, cast
 
 from conftest import CHANNEL, FILM, edit, ready_to_upload, save_plan
+from fake_youtube import UPLOAD_API
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -331,6 +332,28 @@ def test_an_upload_youtube_keeps_answering_without_progress_gives_up_like_one_re
     assert "apply again to resume" in result.err
     assert cli.waits == [1, 2, 4, 8, 16, 32, 64]
     assert cli.read_manifest("pervyy-serf")["upload"] is None
+
+
+def test_an_upload_that_outlasts_its_access_token_goes_on_with_a_fresh_one(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    ready_to_upload(cli, media)
+    connected.expire_tokens_at = ("PUT", f"{UPLOAD_API}/videos")
+    image = b"\xff\xd8\xff cover"
+    cover = media / "covers" / "one.jpg"
+    cover.parent.mkdir(parents=True)
+    cover.write_bytes(image)
+    covers = [{"path": "covers/one.jpg", "sha256": hashlib.sha256(image).hexdigest()}]
+    edit(cli, "pervyy-serf", covers=covers, active_cover=0)
+
+    result = cli("apply", save_plan(cli, tmp_path), "--yes", "--media-root", str(media))
+
+    assert result.exit_code == 0, result.err
+    [youtube_id] = connected.channels[CHANNEL].uploads
+    assert connected.videos[youtube_id].content == FILM
+    assert connected.videos[youtube_id].thumbnail == image
+    assert cli.waits == []
 
 
 def test_an_upload_fails_without_the_drive_or_with_an_altered_file(

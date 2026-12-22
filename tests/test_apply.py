@@ -2,6 +2,7 @@ import json
 from typing import TYPE_CHECKING, TypedDict, cast
 
 from conftest import CHANNEL, edit, import_channel, save_plan, upload
+from fake_youtube import API
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -105,6 +106,21 @@ def test_a_video_without_audio_language_is_reported_before_a_plan_as_youtube_wou
     }
     assert plan.exit_code == 1
     assert connected.modifying_requests() == []
+
+
+def test_an_update_after_the_access_token_expired_is_sent_with_a_fresh_one(
+    cli: Cli, connected: FakeYouTube, tmp_path: Path
+) -> None:
+    upload(connected)
+    import_channel(cli)
+    edit(cli, "pervyy-serf", titles=["Мой первый серф"])
+    connected.expire_tokens_at = ("PUT", f"{API}/videos")
+
+    result = cli("apply", save_plan(cli, tmp_path))
+
+    assert result.exit_code == 0, result.err
+    assert connected.videos["aaaaaaaaaa1"].snippet["title"] == "Мой первый серф"
+    assert _empty_plan(cli)
 
 
 def test_apply_refuses_a_plan_when_the_manifest_changed_since(
