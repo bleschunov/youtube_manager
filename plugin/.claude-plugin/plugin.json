@@ -1,0 +1,8 @@
+{
+  "name": "youtube-manager",
+  "version": "0.1.0",
+  "description": "Teaches agents the youtube-manager CLI: check, import, plan, apply, uploads and drift, and when the channel manager must approve",
+  "author": {
+    "name": "bleschunov"
+  }
+}

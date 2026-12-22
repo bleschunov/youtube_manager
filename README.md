@@ -17,13 +17,23 @@ uv tool install "youtube-manager @ https://github.com/bleschunov/youtube_manager
 
 ## Releasing
 
-Set `version` in `pyproject.toml` (`uv version 0.2.0`), merge, then push the tag `v0.2.0`. `.github/workflows/release.yml` refuses a tag that differs from the version, runs `make check`, attaches the sdist, the wheel and the formula `youtube-manager.rb` to a GitHub release, pushes the formula to the tap and installs it on a clean macOS runner. `tools/formula.py` writes the formula: the release's sdist by checksum and every runtime dependency in `uv.lock` as a resource built from source (Homebrew installs with `--no-deps`), Linux-only ones under `on_linux`. The build backend is hatchling, which is pure Python, so Homebrew builds the release without compiling a backend; `pydantic-core` needs Rust at build time.
+Set `version` in `pyproject.toml` (`uv version 0.2.0`) and in `plugin/.claude-plugin/plugin.json` (a test keeps them equal), merge, then push the tag `v0.2.0`. `.github/workflows/release.yml` refuses a tag that differs from the version, runs `make check`, attaches the sdist, the wheel and the formula `youtube-manager.rb` to a GitHub release, pushes the formula to the tap and installs it on a clean macOS runner. `tools/formula.py` writes the formula: the release's sdist by checksum and every runtime dependency in `uv.lock` as a resource built from source (Homebrew installs with `--no-deps`), Linux-only ones under `on_linux`. The build backend is hatchling, which is pure Python, so Homebrew builds the release without compiling a backend; `pydantic-core` needs Rust at build time.
 
 Once, by hand:
 
 - [ ] Create a fine-grained token with contents read and write on `bleschunov/homebrew-tap` only, and save it as the `HOMEBREW_TAP_TOKEN` secret of this repository. Without it the release still works, the tap is not updated and the clean-install job is skipped: copy `youtube-manager.rb` from the release to `Formula/` in the tap.
 - [ ] Choose a license; add it to `pyproject.toml` and the formula's template in `tools/formula.py` (`brew audit` asks for one).
 - [ ] After the first release, check it on the Mac: `brew install bleschunov/tap/youtube-manager && brew test youtube-manager && brew audit --strict --online youtube-manager`.
+
+## Agent plugin
+
+`plugin/` is a Claude Code plugin whose skill teaches agents the commands, the approval rules and drift handling. Its version follows the package's, so users get the skill for the released tool. It is listed in the `bleschunov-plugins` marketplace (`bleschunov/claude-plugins`) by an entry in its `.claude-plugin/marketplace.json`:
+
+```json
+{"name": "youtube-manager", "source": {"source": "git-subdir", "url": "bleschunov/youtube_manager", "path": "plugin"}, "description": "Teaches agents the youtube-manager CLI and its approval rules"}
+```
+
+Install it with `claude plugin marketplace add bleschunov/claude-plugins` and `claude plugin install youtube-manager@bleschunov-plugins`. `tests/test_plugin.py` fails when the skill names a command or flag the CLI lacks, or leaves a command out; check the plugin with `claude plugin validate plugin`.
 
 ## Usage
 
@@ -123,6 +133,7 @@ YouTube limits checked: title 100 characters, description 5000 characters after 
 - `states.py`: `gather` reads the `VideoState` of every uploaded video from the repository and YouTube, for plan and apply; `new_uploads` lists the videos to upload, re-uploads named with their reason included.
 - `youtube.py`: the YouTube adapter, the only code that talks to YouTube; get a session through `connect`, which verifies the channel first. `upload_ids()` pages through the uploads playlist; `videos(ids)` returns `ObservedVideo`s (fields, duration, upload date) in batches of 50; `update(id, fields, now)` sends the complete snippet and status; `set_thumbnail` uploads a cover; `caption_tracks`, `insert_captions`, `update_captions` and `delete_captions` manage captions tracks (multipart uploads to the upload endpoint); `start_upload`, `upload_progress` and `send_upload` run a resumable upload, retrying with the `sleep` given to `connect`. `YouTubeError.reason` carries YouTube's reason, such as `quotaExceeded`.
 - `oauth.py`, `credentials.py`, `channel_config.py`: login, the keyring or CI credentials, and the configured channel.
+- `plugin/`: the agent plugin; its skill is `plugin/skills/youtube-manager/SKILL.md`.
 - `tools/formula.py`: not part of the package; writes the Homebrew formula for a release from its sdist and `uv.lock`.
 
 Tests run commands through the `cli` fixture in `tests/conftest.py` against a temporary data repository. YouTube and Google OAuth are replaced at the HTTP boundary by the stateful `FakeYouTube` in `tests/fake_youtube.py` (the `youtube` fixture), handed to `main` as `Services(transport, open_browser, sleep)` (the `cli` fixture records waits in `cli.waits`); the keyring is replaced by an in-memory backend for every test. Grow the fake by adding state and a route in `FakeYouTube._routes`. `add_video` uploads a public, processed video kept as API-shaped `snippet`, `status` and `contentDetails` dicts; edit them to play Studio. videos.list returns only the requested parts, playlistItems pages by `maxResults`/`pageToken`, and `quota_remaining` spends units per call (`QUOTA_COST`) until YouTube's 403 `quotaExceeded`. `modifying_requests()` lists anything but reads and token calls. videos.update (50 units) replaces each sent part whole as YouTube does: `title` and `categoryId` required, omitted `description`/`tags` cleared, `defaultAudioLanguage` reset to `en-US`, `embeddable`/`publicStatsViewable` reset to false and `license` to `youtube`; `publishAt` is taken only for a private video sent as private, and a past one publishes at once. `refuse_update[youtube_id] = reason` makes one video's update fail with a 400, `refuse_captions` the same for its captions. A video's `thumbnail` holds the last cover set; `captions` holds every track by ID (`FakeCaption`). `QUOTA_COST` is keyed by method and the path after `youtube/v3/`, such as `thumbnails/set`. Resumable uploads keep their sessions in `upload_sessions`; a finished one becomes a video (`uploaded001`, …) whose `content` holds the bytes and whose `uploadStatus` is `uploaded`; edit `status` to play a rejection. `drop_upload_after`, `lose_responses` and `refuse_chunks` make the network fail during an upload.
