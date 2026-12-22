@@ -269,6 +269,21 @@ def _uploads(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Prob
         seen.add(upload.youtube_id)
 
 
+def _audio_language(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Problem]:
+    # Apply refuses too, but check says so before a plan is made.
+    if manifest.upload is not None and manifest.default_audio_language is None:
+        problem = (
+            "must be set for an uploaded video; YouTube sets en-US when an update leaves it out"
+        )
+        yield Problem(video, "default_audio_language", problem)
+
+
+def _timeline_required(_repo: Repository, video: str, manifest: Manifest) -> Iterator[Problem]:
+    # Only videos already on YouTube may lack a timeline; a new one is edited from its timeline.
+    if manifest.upload is None and manifest.timeline is None:
+        yield Problem(video, "timeline", "a video that is not uploaded yet needs a timeline")
+
+
 RULES: list[Rule] = [
     _identity,
     _text_files,
@@ -280,4 +295,6 @@ RULES: list[Rule] = [
     _test,
     _release,
     _uploads,
+    _audio_language,
+    _timeline_required,
 ]

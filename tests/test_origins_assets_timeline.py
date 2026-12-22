@@ -74,8 +74,11 @@ def test_an_origin_source_needs_a_sources_list(cli: Cli) -> None:
     ]
 
 
-def test_a_video_marked_as_having_no_timeline_passes_check(cli: Cli) -> None:
-    video = _new_video(cli, "старый", "серф", timeline=None)
+def test_an_uploaded_video_marked_as_having_no_timeline_passes_check(cli: Cli) -> None:
+    upload = {"youtube_id": "aaaaaaaaaa1", "uploaded_on": "2020-01-01"}
+    video = _new_video(
+        cli, "старый", "серф", timeline=None, upload=upload, default_audio_language="ru"
+    )
     (cli.video_dir(video) / "timeline.otio").unlink()
 
     assert _errors(cli) == []

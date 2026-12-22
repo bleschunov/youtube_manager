@@ -100,32 +100,31 @@ def test_after_apply_the_next_plan_is_empty(
     assert _empty_plan(cli)
 
 
-def test_a_video_without_audio_language_is_not_updated_as_youtube_would_set_english(
-    cli: Cli, connected: FakeYouTube, tmp_path: Path
+def test_a_video_without_audio_language_is_reported_before_a_plan_as_youtube_would_set_english(
+    cli: Cli, connected: FakeYouTube
 ) -> None:
     video = connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
+    del video.snippet["defaultAudioLanguage"]
     _import(cli)
-    _edit(cli, "pervyy-serf", titles=["Мой первый серф"])
-    plan = _plan(cli, tmp_path)
 
-    result = cli("apply", plan, "--json")
+    check = cli("check", "--json").json()
+    plan = cli("plan", "--json")
 
-    assert result.exit_code == 1
-    assert result.json() == {
+    assert check == {
         "ok": False,
-        "applied": [],
-        "failed": [
+        "errors": [
             {
-                "video_id": "pervyy-serf",
-                "error": (
-                    "default_audio_language is not set; YouTube sets en-US when an update "
-                    "leaves it out, so set it in the manifest"
+                "video": "pervyy-serf",
+                "field": "default_audio_language",
+                "problem": (
+                    "must be set for an uploaded video; YouTube sets en-US when an update "
+                    "leaves it out"
                 ),
             }
         ],
-        "not_attempted": [],
+        "skipped": [],
     }
-    assert video.snippet["title"] == "Первый серф"
+    assert plan.exit_code == 1
     assert connected.modifying_requests() == []
 
 

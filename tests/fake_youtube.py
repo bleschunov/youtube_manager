@@ -212,6 +212,7 @@ class FakeYouTube:
                 "channelTitle": channel.title,
                 "categoryId": "22",
                 "liveBroadcastContent": "none",
+                "defaultAudioLanguage": "ru",
                 "localized": {"title": title, "description": ""},
             },
             status={

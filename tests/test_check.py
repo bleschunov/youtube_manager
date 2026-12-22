@@ -143,3 +143,39 @@ def test_check_of_an_empty_repository_passes(cli: Cli) -> None:
 
     assert result.exit_code == 0
     assert result.json() == {"ok": True, "errors": [], "skipped": []}
+
+
+UPLOAD = {"youtube_id": "aaaaaaaaaa1", "uploaded_on": "2025-01-01"}
+
+
+def test_check_reports_an_uploaded_video_without_audio_language(cli: Cli) -> None:
+    _new_video_with(cli, upload=UPLOAD, default_audio_language=None)
+
+    assert _errors(cli) == [
+        {
+            "video": "pervyy-serf",
+            "field": "default_audio_language",
+            "problem": (
+                "must be set for an uploaded video; YouTube sets en-US when an update leaves it out"
+            ),
+        }
+    ]
+
+
+def test_an_uploaded_video_with_audio_language_passes_check(cli: Cli) -> None:
+    _new_video_with(cli, upload=UPLOAD, default_audio_language="ru")
+
+    assert cli("check").exit_code == 0
+
+
+def test_check_reports_a_new_video_without_a_timeline(cli: Cli) -> None:
+    _new_video_with(cli, timeline=None)
+    (cli.video_dir("pervyy-serf") / "timeline.otio").unlink()
+
+    assert _errors(cli) == [
+        {
+            "video": "pervyy-serf",
+            "field": "timeline",
+            "problem": "a video that is not uploaded yet needs a timeline",
+        }
+    ]

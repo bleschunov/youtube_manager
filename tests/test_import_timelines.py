@@ -28,6 +28,8 @@ def _old_video(cli: Cli, *words: str) -> str:
     video = str(data["video_id"])
     manifest = cli.read_manifest(video)
     manifest["timeline"] = None
+    manifest["default_audio_language"] = "ru"
+    manifest["upload"] = {"youtube_id": f"{video:x<11.11}", "uploaded_on": "2020-01-01"}
     cli.write_manifest(video, manifest)
     (cli.video_dir(video) / "timeline.otio").unlink()
     return video

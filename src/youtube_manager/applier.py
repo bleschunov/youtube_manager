@@ -181,7 +181,8 @@ def _apply_update(
     }
     if fields:
         target = update.observed.model_copy(update=fields)
-        if target.default_audio_language is None:
+        # Check reports this before a plan is made; the guard stays as YouTube would set en-US.
+        if target.default_audio_language is None:  # pragma: no cover
             msg = (
                 "default_audio_language is not set; YouTube sets en-US when an update leaves it "
                 "out, so set it in the manifest"

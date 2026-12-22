@@ -114,7 +114,7 @@ def test_import_write_creates_a_manifest_and_last_applied_state_for_every_listed
         "tags": [],
         "category_id": "22",
         "default_language": None,
-        "default_audio_language": None,
+        "default_audio_language": "ru",
         "access": "public",
         "release_at": "2025-03-01T09:00:00Z",
         "license": "youtube",
