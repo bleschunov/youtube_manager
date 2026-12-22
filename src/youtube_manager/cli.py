@@ -28,6 +28,7 @@ from youtube_manager import (
     matching,
     oauth,
     planner,
+    resolver,
     states,
     transliteration,
     youtube,
@@ -388,6 +389,60 @@ def _run_apply(args: argparse.Namespace, repo: Repository, services: Services) -
     )
 
 
+def _configure_resolve(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("video", metavar="VIDEO_ID", help="video whose drift to resolve")
+    parser.add_argument(
+        "fields", nargs="*", metavar="FIELD", help="drifted fields (default: all of them)"
+    )
+    how = parser.add_mutually_exclusive_group(required=True)
+    how.add_argument(
+        "--accept",
+        action="store_const",
+        const="accept",
+        dest="how",
+        help="keep YouTube's value: write it into the manifest",
+    )
+    how.add_argument(
+        "--restore",
+        action="store_const",
+        const="restore",
+        dest="how",
+        help="bring back the manifest's value through plan and apply",
+    )
+
+
+def _run_resolve(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
+    if not repo.has_manifest(args.video):
+        msg = f"no video {args.video}"
+        raise UserError(msg)
+    channel_id = channel_config.require(repo)
+    with services.http() as http:
+        session = youtube.connect(http, credentials.load(channel_id), channel_id)
+        gathered = states.gather(repo, session)
+    state = next((state for state in gathered if state.video_id == args.video), None)
+    if state is None:
+        msg = f"{args.video} has no upload"
+        raise UserError(msg)
+    result = resolver.resolve(
+        repo, channel_id, state, fields=args.fields, how=args.how, now=datetime.now(UTC)
+    )
+    data = {
+        "ok": True,
+        "video_id": result.video_id,
+        "accepted": result.accepted,
+        "restored": result.restored,
+    }
+    lines = []
+    if result.accepted:
+        lines.append(f"accepted YouTube's {', '.join(result.accepted)} into the manifest")
+    if result.restored:
+        lines.append(
+            f"restoring the manifest's {', '.join(result.restored)}: "
+            "now pending, carry it out with plan and apply"
+        )
+    return Outcome(data, "\n".join(lines))
+
+
 COMMANDS = [
     Command("new", "create a video from Russian words", _run_new, _configure_new),
     Command("check", "validate every manifest", _run_check, _configure_check),
@@ -403,6 +458,12 @@ COMMANDS = [
         "plan", "show what would change on YouTube; changes nothing", _run_plan, _configure_plan
     ),
     Command("apply", "carry out a saved plan on YouTube", _run_apply, _configure_apply),
+    Command(
+        "resolve",
+        "accept or restore a video's drifted fields",
+        _run_resolve,
+        _configure_resolve,
+    ),
 ]
 
 

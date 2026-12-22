@@ -10,7 +10,7 @@ from youtube_manager import (
     sources as sources_list,
     timeline,
 )
-from youtube_manager.description import CHAPTERS_PLACEHOLDER
+from youtube_manager.description import CHAPTERS_PLACEHOLDER, MIN_CHAPTER_SECONDS, MIN_CHAPTERS
 from youtube_manager.media import MediaFile, MediaStore, Verdict
 from youtube_manager.problems import Problem
 
@@ -24,8 +24,6 @@ if TYPE_CHECKING:
     type Rule = Callable[[Repository, str, Manifest], Iterator[Problem]]
 
 MAX_VARIANTS = {"long": 3, "short": 1}
-MIN_CHAPTERS = 3
-MIN_CHAPTER_SECONDS = 10
 MAX_TITLE = 100
 MAX_DESCRIPTION = 5000
 MAX_TAGS = 500
