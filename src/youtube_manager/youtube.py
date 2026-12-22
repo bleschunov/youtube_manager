@@ -24,6 +24,9 @@ API = "https://www.googleapis.com/youtube/v3"
 # The most IDs videos.list takes, and the largest page playlistItems.list returns.
 PAGE_SIZE = 50
 VIDEO_PARTS = "snippet,status,contentDetails"
+# Status properties the tool does not manage; an update sends them back as YouTube holds them,
+# because a status sent without them resets them.
+UNMANAGED_STATUS = ("publicStatsViewable", "containsSyntheticMedia")
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,14 @@ class _VideoList(_ApiModel):
     items: list[_Video]
 
 
+class _StatusOnly(_ApiModel):
+    status: dict[str, object]
+
+
+class _StatusList(_ApiModel):
+    items: list[_StatusOnly]
+
+
 class _PlaylistItemDetails(_ApiModel):
     video_id: str
 
@@ -119,7 +130,12 @@ class _PlaylistPage(_ApiModel):
 
 
 class YouTubeError(UserError):
-    """YouTube refused a request."""
+    """YouTube refused a request; `reason` is YouTube's, such as `quotaExceeded`."""
+
+    def __init__(self, message: str, reason: str | None = None) -> None:
+        """Keep the message and YouTube's reason."""
+        super().__init__(message)
+        self.reason = reason
 
 
 class YouTube:
@@ -165,15 +181,59 @@ class YouTube:
             observed += [video.observed() for video in found.items]
         return observed
 
+    def update(self, youtube_id: str, fields: ManagedFields, now: datetime) -> None:
+        """Make YouTube hold the given fields for an upload (videos.update, 50 units).
+
+        A public video with a release time still ahead is sent as private with that time, so
+        YouTube publishes it then. YouTube replaces each part whole, so the complete snippet and
+        status are always sent, with the status properties the tool does not manage read first
+        (videos.list, 1 unit).
+        """
+        found = self._get_as(_StatusList, "videos", part="status", id=youtube_id)
+        # An upload YouTube no longer has is left to videos.update to refuse.
+        current = found.items[0].status if found.items else {}
+        status = _status(fields, now) | {k: current[k] for k in UNMANAGED_STATUS if k in current}
+        body = {"id": youtube_id, "snippet": _snippet(fields), "status": status}
+        response = self._http.put(
+            f"{API}/videos", params={"part": "snippet,status"}, json=body, headers=self._headers
+        )
+        if response.is_error:
+            raise _error(response)
+
     def _get_as[M: BaseModel](self, model: type[M], resource: str, **params: str) -> M:
         return model.model_validate(self._get(resource, **params))
 
     def _get(self, resource: str, **params: str) -> dict[str, object]:
         response = self._http.get(f"{API}/{resource}", params=params, headers=self._headers)
         if response.is_error:
-            raise YouTubeError(_describe_error(response))
+            raise _error(response)
         data: dict[str, object] = response.json()
         return data
+
+
+def _snippet(fields: ManagedFields) -> dict[str, object]:
+    snippet: dict[str, object] = {
+        "title": fields.title,
+        "description": fields.description,
+        "tags": fields.tags,
+        "categoryId": fields.category_id,
+    }
+    if fields.default_language is not None:
+        snippet["defaultLanguage"] = fields.default_language
+    if fields.default_audio_language is not None:
+        snippet["defaultAudioLanguage"] = fields.default_audio_language
+    return snippet
+
+
+def _status(fields: ManagedFields, now: datetime) -> dict[str, object]:
+    status: dict[str, object] = {"privacyStatus": fields.access}
+    if fields.access == "public" and fields.release_at is not None and fields.release_at > now:
+        status = {"privacyStatus": "private", "publishAt": fields.release_at.isoformat()}
+    return status | {
+        "license": fields.license,
+        "embeddable": fields.embeddable,
+        "selfDeclaredMadeForKids": fields.made_for_kids,
+    }
 
 
 def connect(http: httpx.Client, credentials: Credentials, channel_id: str) -> YouTube:
@@ -196,11 +256,11 @@ def verify(youtube: YouTube, channel_id: str) -> ChannelInfo:
     return channel
 
 
-def _describe_error(response: httpx.Response) -> str:
+def _error(response: httpx.Response) -> YouTubeError:
     try:
         error = response.json()["error"]
         reason = error["errors"][0]["reason"]
         message = error["message"]
     except ValueError, KeyError, IndexError, TypeError:
-        return f"YouTube answered {response.status_code}"
-    return f"YouTube answered {response.status_code} {reason}: {message}"
+        return YouTubeError(f"YouTube answered {response.status_code}")
+    return YouTubeError(f"YouTube answered {response.status_code} {reason}: {message}", reason)

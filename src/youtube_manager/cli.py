@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from youtube_manager import (
+    applier,
     channel_config,
     credentials,
     importer,
@@ -246,6 +247,47 @@ def _run_plan(args: argparse.Namespace, repo: Repository, services: Services) ->
     return Outcome({"ok": True, "summary": summary, "plan": data}, text)
 
 
+def _configure_apply(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("plan", type=Path, help="plan saved by `youtube-manager plan --out`")
+    parser.add_argument(
+        "--video",
+        action="append",
+        dest="videos",
+        metavar="VIDEO_ID",
+        help="apply only this video's changes; repeat for more",
+    )
+
+
+def _run_apply(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
+    plan_path: Path = args.plan
+    plan = applier.load(plan_path.read_text(encoding="utf-8"))
+    channel_id = channel_config.require(repo)
+    if plan.channel_id != channel_id:
+        msg = f"the plan is for channel {plan.channel_id}, not the configured {channel_id}"
+        raise UserError(msg)
+    with services.http() as http:
+        session = youtube.connect(http, credentials.load(channel_id), channel_id)
+        result = applier.apply(repo, session, plan, datetime.now(UTC), args.videos)
+    lines = [f"applied {video_id}" for video_id in result.applied]
+    lines += [f"failed {video_id}: {error}" for video_id, error in result.failed.items()]
+    lines += [f"not attempted {video_id}" for video_id in result.not_attempted]
+    lines.append(
+        f"applied {len(result.applied)}, failed {len(result.failed)}, "
+        f"not attempted {len(result.not_attempted)}"
+    )
+    ok = not result.failed and not result.not_attempted
+    return Outcome(
+        {
+            "ok": ok,
+            "applied": result.applied,
+            "failed": [{"video_id": v, "error": e} for v, e in result.failed.items()],
+            "not_attempted": result.not_attempted,
+        },
+        "\n".join(lines),
+        exit_code=0 if ok else 1,
+    )
+
+
 COMMANDS = [
     Command("new", "create a video from Russian words", _run_new, _configure_new),
     Command("check", "validate every manifest", _run_check, _configure_check),
@@ -260,6 +302,7 @@ COMMANDS = [
     Command(
         "plan", "show what would change on YouTube; changes nothing", _run_plan, _configure_plan
     ),
+    Command("apply", "carry out a saved plan on YouTube", _run_apply, _configure_apply),
 ]
 
 
