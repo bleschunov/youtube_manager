@@ -48,6 +48,10 @@ class MediaStore(Protocol):
         """Return the SHA-256 checksum of an available file."""
         ...
 
+    def media_path(self, file: Path) -> str | None:
+        """Return the media path of an existing local file in the store, or None if it is not."""
+        ...
+
 
 def open_media_store(root: Path | None) -> MediaStore:
     """Return the media store for the configured root; None means none is configured."""
@@ -66,6 +70,9 @@ class _Unconfigured:
 
     def checksum(self, path: str) -> str:
         raise NotImplementedError(path)
+
+    def media_path(self, file: Path) -> None:
+        del file
 
 
 class LocalMediaStore:
@@ -101,3 +108,12 @@ class LocalMediaStore:
         """Return the SHA-256 checksum of a file."""
         with (self.root / path).open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    def media_path(self, file: Path) -> str | None:
+        """Return the media path of an existing file under the root, or None if it is not."""
+        if not file.is_file() or not self.root.is_dir():
+            return None
+        resolved = file.resolve()
+        if not resolved.is_relative_to(self.root.resolve()):
+            return None
+        return resolved.relative_to(self.root.resolve()).as_posix()

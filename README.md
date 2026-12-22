@@ -12,6 +12,7 @@ youtube-manager status --repo path/to/data
 youtube-manager import --repo path/to/data          # propose video IDs in import/video-ids.json
 youtube-manager import --write --repo path/to/data  # write manifests for the listed videos
 youtube-manager import --match --media-root /Volumes/drive --repo path/to/data  # match files on the drive
+youtube-manager import --fill --takeout ~/Takeout --metadata /Volumes/drive/finished --media-root /Volumes/drive --repo path/to/data
 youtube-manager import --timelines old-plans --frame-rate 25 --repo path/to/data  # convert old edit plans
 youtube-manager plan --repo path/to/data --out plan.json  # what would change; saved for apply
 ```
@@ -28,6 +29,8 @@ Every command takes `--repo` (default: the current folder) and `--json` (machine
 
 `import --timelines FOLDER` does not contact YouTube; it converts old edit plans into timelines (ADR 0005). Each plan in the folder is named by the video ID of the video it made (`pervyy-serf.edl`); hidden files are ignored. `--frame-rate` (required) is the frames a second of the plans' timecodes. Only CMX 3600 edit decision lists (`.edl`) can be read so far, and only what needs no guessing: cuts, black (reel `BL`) and pauses, on channels `V`, `A`, `A2`… `AA`, `B` and combinations such as `A2/V`, each clip naming its file in a `* SOURCE FILE:` comment. Dissolves and wipes, speed changes, drop-frame timecode, overlapping events and any other line make the plan unreadable. File paths are kept as media paths when relative; absolute ones (`file://` URLs too) must lie under `--media-root` (or `$YOUTUBE_MANAGER_MEDIA_ROOT`; the drive need not be connected) and are made relative to it. A converted plan becomes `timeline.otio`, the manifest's `timeline` names it, and every file it uses is listed: as an origin when `sources.json` lists the path, else as an asset, so the result passes `check`. Every plan that is not converted (unknown format, unreadable content, no such video) is listed under `unreadable` with the reason, and its video keeps `timeline: null`. Videos that already have a timeline are kept as they are, so rerunning is safe. Add a format by adding a converter to `edit_plans.CONVERTERS`.
 
+`import --fill` does not contact YouTube and never changes the files it reads. It fills, in imported videos (those with an upload), what the API does not give, from an extracted Takeout folder (`--takeout`) and from folders of old metadata files (`--metadata`, repeatable). Old metadata files are `*.json` holding an object or a list of objects; a record belongs to the upload whose YouTube ID appears in one of its top-level text values (`youtube_id`, a watch URL, ...). From a record it fills `old_name` (`old_name` or `name`), captions (`captions` or `subtitles`: a path, `{language: path}` or `[{language, file}]`; language `ru` when not given), `transcript` and `cover` (or `thumbnail`), paths relative to the record's file. Captions and transcript are copied into the video's folder as `captions.<language>.<ext>` and `transcript.<ext>`; a cover is recorded only when it lies under the media root, with its checksum. A field is filled only while the manifest leaves it empty, so reruns keep corrections. Takeout is read by its columns, not its localized folder names: every CSV with a `Video ID` column (see `filling.TAKEOUT_COLUMNS`) gives title, description, tags and thumbnail URL. Title, description and tags from older files never replace the API's values (as recorded in `last_applied.json`); differences are reported as `disagreements` (`{video_id, field, kept, other, source}`). Files or records that cannot be used are reported under `unread`. What is still missing (`cover`, `captions`, `finished_file`) is listed per video in `import/missing.json`, with the Takeout thumbnail URL when known, for fetching through the browser.
+
 Media (finished files, covers, rendered audio) stays outside git (ADR 0004). Manifests refer to it by a path relative to the media root plus a SHA-256 checksum. `check` takes the root from `--media-root` or `$YOUTUBE_MANAGER_MEDIA_ROOT`; when neither is set or the folder is not there, media checks are listed under `skipped` instead of failing, so an absent drive is never reported as missing files.
 
 ## Data repository layout
@@ -36,6 +39,7 @@ Media (finished files, covers, rendered audio) stays outside git (ADR 0004). Man
 channel.json                       # format_version, channel_id: the only channel the tool works with
 import/video-ids.json              # format_version, videos: the video IDs import proposes
 import/file-matches.json           # format_version, files: doubtful finished files and decisions
+import/missing.json                # format_version, videos: what each video still lacks, rewritten by import --fill
 sources.json                       # format_version, sources: [{id, path}], the shared sources list
 videos/<video-id>/manifest.json
 videos/<video-id>/description.md   # may hold {{chapters}}, replaced by the chapter list
@@ -75,9 +79,10 @@ YouTube limits checked: title 100 characters, description 5000 characters after 
 - `importer.py`: import: `propose` writes the video ID list, `write` creates manifests and last applied state from it.
 - `edit_plans.py`: import's conversion of old edit plans into timelines; converters by file suffix in `CONVERTERS`. `edl.py` reads CMX 3600 edit decision lists.
 - `matching.py`: import's matching of finished files on the drive to videos, the doubtful-match list and new sources. It reads the drive only through `MediaStore` (`files(folder)`, `checksum(path)`).
+- `filling.py`: import's filling from Takeout and old metadata files, the disagreements with the API and the missing list. It finds media files only through `MediaStore.media_path(file)`.
 - `gaps.py`: the missing-pairs report between videos, finished files and sources; read-only.
 - `managed.py`: `ManagedFields`, the one shape of intent, last applied and observed state; `intent` works it out from a manifest.
-- `last_applied.py`: the last applied state of each video.
+- `last_applied.py`: the last applied state of each video (`write`, `read`).
 - `planner.py`: the planner, a pure function from `VideoState`s (intent, last applied, observed) to a `Plan`; no I/O. `describe` renders a plan for people.
 - `states.py`: `gather` reads the `VideoState` of every uploaded video from the repository and YouTube, for plan and apply.
 - `youtube.py`: the YouTube adapter, the only code that talks to YouTube; get a session through `connect`, which verifies the channel first. `upload_ids()` pages through the uploads playlist; `videos(ids)` returns `ObservedVideo`s (fields, duration, upload date) in batches of 50.

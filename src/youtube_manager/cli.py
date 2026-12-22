@@ -10,7 +10,7 @@ import json
 import os
 import sys
 import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,6 +21,7 @@ from youtube_manager import (
     channel_config,
     credentials,
     edit_plans,
+    filling,
     gaps,
     importer,
     matching,
@@ -175,6 +176,19 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
         help="match finished files on the media drive to videos; YouTube is not contacted",
     )
     parser.add_argument(
+        "--fill",
+        action="store_true",
+        help="fill what the API does not give from older files and list what is missing",
+    )
+    parser.add_argument(
+        "--metadata",
+        type=Path,
+        action="append",
+        default=[],
+        help="folder of old metadata files (JSON) to fill from; may be repeated",
+    )
+    parser.add_argument("--takeout", type=Path, help="extracted Google Takeout folder to fill from")
+    parser.add_argument(
         "--timelines",
         type=Path,
         metavar="FOLDER",
@@ -188,12 +202,23 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
     _add_media_root(parser)
 
 
+def _import_offline(args: argparse.Namespace, repo: Repository) -> Outcome | None:
+    """Run an import step that does not contact YouTube, if one was asked for."""
+    if args.match:
+        return _import_match(repo, open_media_store(args.media_root))
+    if args.fill:
+        media = open_media_store(args.media_root)
+        return _import_fill(repo, media, args.metadata, args.takeout)
+    if args.timelines:
+        return _import_timelines(args, repo)
+    return None
+
+
 def _run_import(args: argparse.Namespace, repo: Repository, services: Services) -> Outcome:
     try:
-        if args.match:
-            return _import_match(repo, open_media_store(args.media_root))
-        if args.timelines:
-            return _import_timelines(args, repo)
+        offline = _import_offline(args, repo)
+        if offline is not None:
+            return offline
         channel_id = channel_config.require(repo)
         with services.http() as http:
             session = youtube.connect(http, credentials.load(channel_id), channel_id)
@@ -251,6 +276,30 @@ def _import_match(repo: Repository, media: MediaStore) -> Outcome:
             "missing": {
                 key: {"count": len(items), "items": items} for key, (_, items) in kinds.items()
             },
+        },
+        "\n".join(lines),
+    )
+
+
+def _import_fill(
+    repo: Repository, media: MediaStore, metadata: list[Path], takeout: Path | None
+) -> Outcome:
+    result = filling.fill(repo, media, metadata, takeout)
+    lines = [f"{fill.video_id}: filled {fill.field} from {fill.source}" for fill in result.filled]
+    lines += [
+        f"{item.video_id}: {item.field} kept from YouTube; {item.source} has {item.other!r}"
+        for item in result.disagreements
+    ]
+    lines += [f"unread: {item.source}: {item.problem}" for item in result.unread]
+    lines += [f"{item.video_id}: missing {', '.join(item.missing)}" for item in result.missing]
+    lines.append(f"{len(result.missing)} videos miss something; see {filling.MISSING}")
+    return Outcome(
+        {
+            "ok": True,
+            "filled": [asdict(fill) for fill in result.filled],
+            "disagreements": [asdict(item) for item in result.disagreements],
+            "unread": [asdict(item) for item in result.unread],
+            "missing": [item.model_dump(mode="json") for item in result.missing],
         },
         "\n".join(lines),
     )
