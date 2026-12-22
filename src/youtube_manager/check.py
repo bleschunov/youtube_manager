@@ -16,6 +16,7 @@ from youtube_manager.problems import Problem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from pathlib import Path
 
     from youtube_manager.manifest import Manifest
     from youtube_manager.sources import Source
@@ -65,6 +66,9 @@ def check(repo: Repository, media: MediaStore) -> Report:
             report.errors.extend(manifest)
         else:
             report.errors.extend(_check_video(repo, video, manifest, known))
+            errors, skipped = _check_timeline(repo, video, manifest, known, media.root)
+            report.errors += errors
+            report.skipped += skipped
             _check_files(media, video, manifest, report)
     report.errors.sort()
     report.skipped.sort()
@@ -73,9 +77,8 @@ def check(repo: Repository, media: MediaStore) -> Report:
 
 def _check_video(repo: Repository, video: str, parsed: Manifest, known: _Known) -> list[Problem]:
     problems = [problem for rule in RULES for problem in rule(repo, video, parsed)]
-    # Origins and the timeline refer to other videos and the shared sources, beyond one manifest.
+    # Origins refer to other videos and the shared sources, beyond one manifest.
     problems += _check_origins(video, parsed, known)
-    problems += _check_timeline(repo, video, parsed, known)
     return problems
 
 
@@ -107,13 +110,18 @@ def _check_origins(video: str, manifest: Manifest, known: _Known) -> list[Proble
 
 
 def _check_timeline(
-    repo: Repository, video: str, manifest: Manifest, known: _Known
-) -> list[Problem]:
+    repo: Repository,
+    video: str,
+    manifest: Manifest,
+    known: _Known,
+    media_root: Path | None,
+) -> tuple[list[Problem], list[Problem]]:
+    """Return the timeline's problems and the checks of it skipped without a media root."""
     if manifest.timeline is None:
-        return []
+        return [], []
     path = repo.text_file(video, manifest.timeline)
     if not path.is_file():
-        return [Problem(video, "timeline", "file does not exist")]
+        return [Problem(video, "timeline", "file does not exist")], []
     listed = (
         {timeline.normalise(asset.path) for asset in manifest.assets}
         | {
@@ -128,13 +136,19 @@ def _check_timeline(
         }
     )
     try:
-        used = timeline.used_files(path.read_text(encoding="utf-8"))
+        used = timeline.used_files(path.read_text(encoding="utf-8"), media_root)
     except timeline.TimelineError as error:
-        return [Problem(video, "timeline", str(error))]
-    return [
+        return [Problem(video, "timeline", str(error))], []
+    errors = [Problem(video, "timeline", problem) for problem in used.outside]
+    errors += [
         Problem(video, "timeline", f"uses {file!r}, which the manifest does not list")
-        for file in sorted(used - listed)
+        for file in sorted(used.files - listed)
     ]
+    skipped = []
+    if used.needs_media_root:
+        problem = "uses absolute paths; give the media root to check them"
+        skipped.append(Problem(video, "timeline", problem))
+    return errors, skipped
 
 
 def _check_media(media: MediaStore, file: MediaFile, video: str, name: str, report: Report) -> None:

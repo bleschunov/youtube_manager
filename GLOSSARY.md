@@ -31,8 +31,8 @@ The edit of a video: which stretches of which origins and assets it is assembled
 _Avoid_: Project, edit plan (that is the older export a timeline is made from)
 
 **Edit plan**:
-An edit of a video made before timelines, exported by a video editor in its own format. Import turns it into the video's timeline; it is never kept as the edit itself.
-_Avoid_: Timeline, EDL, project
+An edit of a video made before timelines, exported by a video editor as an OpenTimelineIO file. Import checks it and takes it in as the video's timeline; the exported file is never kept as the edit itself.
+_Avoid_: Timeline, project
 
 **Transcript**:
 The full text of what is said in a video, kept for future edits and never sent to YouTube.

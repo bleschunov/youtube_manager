@@ -32,6 +32,11 @@ class MediaFile:
 class MediaStore(Protocol):
     """Where media files are kept. It may be unavailable, as the drive is to CI."""
 
+    @property
+    def root(self) -> Path | None:
+        """Return the local folder media paths are relative to, or None when none is set."""
+        ...
+
     def unavailable(self) -> str | None:
         """Return why the media cannot be reached now, or None when it can."""
         ...
@@ -71,6 +76,8 @@ def open_media_store(root: Path | None) -> MediaStore:
 
 
 class _Unconfigured:
+    root = None
+
     def unavailable(self) -> str:
         return "no media root is configured"
 

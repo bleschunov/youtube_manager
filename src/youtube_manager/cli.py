@@ -209,12 +209,7 @@ def _configure_import(parser: argparse.ArgumentParser) -> None:
         "--timelines",
         type=Path,
         metavar="FOLDER",
-        help="convert old edit plans named <video-id>.<ext> to timelines; YouTube is not contacted",
-    )
-    parser.add_argument(
-        "--frame-rate",
-        type=int,
-        help="frames a second of the timecodes in the edit plans (required with --timelines)",
+        help="import old edit plans named <video-id>.otio as timelines; YouTube is not contacted",
     )
     _add_media_root(parser)
 
@@ -323,11 +318,7 @@ def _import_fill(
 
 
 def _import_timelines(args: argparse.Namespace, repo: Repository) -> Outcome:
-    rate: int | None = args.frame_rate
-    if rate is None or rate <= 0:
-        msg = "--timelines needs --frame-rate, the frames a second of the plans' timecodes"
-        raise UserError(msg)
-    result = edit_plans.convert(repo, args.timelines, rate, args.media_root)
+    result = edit_plans.convert(repo, args.timelines, args.media_root)
     lines = [f"{plan.plan}: {plan.problem}" for plan in result.unreadable]
     lines.append(
         f"converted {len(result.converted)} edit plans to timelines; kept "
