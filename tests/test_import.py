@@ -272,3 +272,25 @@ def test_import_write_reports_a_malformed_list(
             }
         ],
     }
+
+
+def test_import_keeps_chapters_as_a_list_and_the_plan_stays_empty(
+    cli: Cli, connected: FakeYouTube
+) -> None:
+    video = connected.add_video(CHANNEL, "aaaaaaaaaa1", title="Первый серф")
+    video.snippet["description"] = "Едем на океан.\n0:00 Пляж\n0:30 Волна\n1:10 Закат\nПока!"
+    assert cli("import").exit_code == 0
+    assert cli("import", "--write").exit_code == 0
+
+    manifest = cli.read_manifest("pervyy-serf")
+    text = (cli.video_dir("pervyy-serf") / "description.md").read_text(encoding="utf-8")
+    plan = cli("plan", "--json").json()
+
+    assert manifest["chapters"] == [
+        {"start": "0:00", "title": "Пляж"},
+        {"start": "0:30", "title": "Волна"},
+        {"start": "1:10", "title": "Закат"},
+    ]
+    assert text == "Едем на океан.\n{{chapters}}\nПока!"
+    assert isinstance(plan, dict)
+    assert plan["summary"] == {"pending": 0, "drift": 0, "conflict": 0}
